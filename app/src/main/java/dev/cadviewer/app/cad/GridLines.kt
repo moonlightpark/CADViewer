@@ -9,7 +9,13 @@ import kotlin.math.min
  * [vertical] lines sit at x = [pos] and run from y = [from] to y = [to]; horizontal ones the other way round.
  * Coordinates are relative to the space origin.
  */
-class GridLine(val name: String, val vertical: Boolean, val pos: Double, val from: Double, val to: Double)
+class GridLine(val name: String, val vertical: Boolean, val pos: Double, val from: Double, val to: Double) {
+    /** Lines of the same plan share a group; a drawing with several plans has several groups. */
+    var group = 0
+
+    /** the label row this line came from; only used while grouping */
+    internal var row = 0
+}
 
 /** Finds rows and columns of X/Y grid labels in a drawing and turns them into reference lines. */
 object GridLines {
@@ -51,11 +57,70 @@ object GridLines {
         }
 
         val out = ArrayList<GridLine>()
-        for (c in clusters) {
+        for ((ci, c) in clusters.withIndex()) {
             val (a, b) = span(c, clusters)
-            for (l in c.items) out.add(GridLine(l.name, c.alongX, if (c.alongX) l.x else l.y, a, b))
+            for (l in c.items) out.add(GridLine(l.name, c.alongX, if (c.alongX) l.x else l.y, a, b).also { it.row = ci })
         }
-        return merge(out).take(MAX_LINES).sortedWith(compareBy({ it.vertical }, { it.pos }))
+        val links = ArrayList<Int>()
+        val merged = merge(out, links).take(MAX_LINES).sortedWith(compareBy({ it.vertical }, { it.pos }))
+        return assignGroups(merged, clusters.size, links)
+    }
+
+    /**
+     * Groups the lines plan by plan: lines from the same label row belong together, and so do a vertical
+     * and a horizontal line that cross. Each group then gets a number from 0.
+     */
+    private fun assignGroups(lines: List<GridLine>, rowCount: Int, links: List<Int>): List<GridLine> {
+        // nodes: one per label row, then one per line
+        val parent = IntArray(rowCount + lines.size) { it }
+        fun root(i: Int): Int {
+            var r = i
+            while (parent[r] != r) r = parent[r]
+            var c = i
+            while (parent[c] != r) {
+                val nx = parent[c]; parent[c] = r; c = nx
+            }
+            return r
+        }
+        fun union(a: Int, b: Int) {
+            val ra = root(a)
+            val rb = root(b)
+            if (ra != rb) parent[ra] = rb
+        }
+        for (k in 0 until links.size step 2) union(links[k], links[k + 1])
+        for ((i, l) in lines.withIndex()) union(rowCount + i, l.row)
+        val vs = lines.indices.filter { lines[it].vertical }
+        val hs = lines.indices.filter { !lines[it].vertical }
+        for (vi in vs) {
+            val v = lines[vi]
+            val mv = (v.to - v.from) * 0.05
+            for (hi in hs) {
+                val h = lines[hi]
+                val mh = (h.to - h.from) * 0.05
+                if (h.pos >= v.from - mv && h.pos <= v.to + mv && v.pos >= h.from - mh && v.pos <= h.to + mh) union(rowCount + vi, rowCount + hi)
+            }
+        }
+        val ids = HashMap<Int, Int>()
+        for (i in lines.indices) lines[i].group = ids.getOrPut(root(rowCount + i)) { ids.size }
+        return lines
+    }
+
+    /** Bounding box of each group as minX, minY, maxX, maxY, indexed by group number. */
+    fun boxes(lines: List<GridLine>): Array<FloatArray> {
+        val n = (lines.maxOfOrNull { it.group } ?: -1) + 1
+        val out = Array(n) { floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE) }
+        for (l in lines) {
+            val b = out[l.group]
+            val x0 = (if (l.vertical) l.pos else l.from).toFloat()
+            val x1 = (if (l.vertical) l.pos else l.to).toFloat()
+            val y0 = (if (l.vertical) l.from else l.pos).toFloat()
+            val y1 = (if (l.vertical) l.to else l.pos).toFloat()
+            if (x0 < b[0]) b[0] = x0
+            if (y0 < b[1]) b[1] = y0
+            if (x1 > b[2]) b[2] = x1
+            if (y1 > b[3]) b[3] = y1
+        }
+        return out
     }
 
     /** Splits labels into lines of at least two: same level within the text height, no oversized gaps along the line. */
@@ -124,7 +189,7 @@ object GridLines {
     }
 
     /** The same grid line found from both ends of a plan collapses into one. */
-    private fun merge(lines: List<GridLine>): List<GridLine> {
+    private fun merge(lines: List<GridLine>, links: MutableList<Int>): List<GridLine> {
         val out = ArrayList<GridLine>()
         for (l in lines.sortedWith(compareBy({ it.vertical }, { it.name }, { it.pos }, { it.from }))) {
             val last = out.lastOrNull()
@@ -132,7 +197,8 @@ object GridLines {
             if (last != null && last.vertical == l.vertical && last.name == l.name && abs(last.pos - l.pos) <= tol &&
                 l.from <= last.to + tol && l.to >= last.from - tol
             ) {
-                out[out.size - 1] = GridLine(l.name, l.vertical, last.pos, min(last.from, l.from), max(last.to, l.to))
+                links.add(last.row); links.add(l.row)
+                out[out.size - 1] = GridLine(l.name, l.vertical, last.pos, min(last.from, l.from), max(last.to, l.to)).also { it.row = last.row }
             } else out.add(l)
         }
         return out

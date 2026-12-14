@@ -31,6 +31,114 @@ object GridLocator {
     }
 }
 
+/**
+ * One chalk line (먹줄) for marking anchors: a line parallel to the reference line [base], [offset] away from it
+ * towards [toward]. On site a laser level is set on [base] and shifted by the offset; the anchors are then
+ * marked along the beam. [vertical] tells which way the line runs on the drawing.
+ */
+class InkRow(val vertical: Boolean, val base: GridLine, val offset: Double, val toward: GridLine?) {
+    /** x,y pairs of the anchors on this line, sorted along it */
+    var pts = DoubleArray(0)
+    val count: Int get() = pts.size / 2
+    /** the line's own coordinate: x for a vertical line, y for a horizontal one */
+    val pos: Double get() = base.pos + offset
+}
+
+/** Works out the chalk lines needed to mark a set of anchor positions from the X/Y reference lines. */
+object InkPlan {
+    private val ANCHOR = listOf("ANCHOR", "ANCHER", "앙카", "앵커", "ANC")
+
+    fun isAnchor(name: String): Boolean {
+        val u = name.uppercase()
+        return ANCHOR.any { u.contains(it) }
+    }
+
+    /**
+     * Groups the points ([pts], x,y pairs) into lines parallel to a reference line. A point can sit on a
+     * horizontal and on a vertical line; it goes to whichever carries more points, so the anchors are
+     * covered with as few laser set-ups as possible. Points with no reference line nearby are left out.
+     */
+    fun build(pts: DoubleArray, lines: List<GridLine>): List<InkRow> {
+        val n = pts.size / 2
+        if (n == 0 || lines.isEmpty()) return emptyList()
+        val index = java.util.IdentityHashMap<GridLine, Int>()
+        for ((i, l) in lines.withIndex()) index[l] = i
+        // offsets within about a thousandth of a grid bay count as the same line
+        val gaps = lines.filter { it.vertical }.map { it.pos }.sorted().zipWithNext { a, b -> b - a }.filter { it > 0 }
+        val tol = if (gaps.isEmpty()) 1.0 else (gaps.sorted()[gaps.size / 2] / 5000).coerceAtLeast(1e-9)
+        val refs = arrayOfNulls<GridRef>(n * 2)      // [i*2] horizontal line, [i*2+1] vertical line
+        val keys = arrayOfNulls<String>(n * 2)
+        val sizes = HashMap<String, Int>()
+        for (i in 0 until n) for (k in 0..1) {
+            val g = GridLocator.nearest(lines, k == 1, pts[i * 2], pts[i * 2 + 1]) ?: continue
+            refs[i * 2 + k] = g
+            val key = "$k/${index[g.line]}/${Math.round(g.offset / tol)}"
+            keys[i * 2 + k] = key
+            sizes[key] = (sizes[key] ?: 0) + 1
+        }
+        val rows = LinkedHashMap<String, InkRow>()
+        val members = HashMap<String, ArrayList<Int>>()
+        for (i in 0 until n) {
+            val h = keys[i * 2]
+            val v = keys[i * 2 + 1]
+            val k = if (h == null && v == null) continue else if (v == null || (h != null && (sizes[h] ?: 0) >= (sizes[v] ?: 0))) 0 else 1
+            val key = keys[i * 2 + k]!!
+            val g = refs[i * 2 + k]!!
+            rows.getOrPut(key) { InkRow(k == 1, g.line, g.offset, g.other) }
+            members.getOrPut(key) { ArrayList() }.add(i)
+        }
+        for ((key, row) in rows) {
+            val m = members[key]!!.sortedBy { if (row.vertical) pts[it * 2 + 1] else pts[it * 2] }
+            row.pts = DoubleArray(m.size * 2) { j -> pts[m[j / 2] * 2 + j % 2] }
+        }
+        return rows.values.sortedWith(compareBy({ it.vertical }, { it.pos }))
+    }
+
+    /** "Y2에서 Y3 쪽으로 600 띄운 가로선", or "Y2 선 위" when the anchors sit on the reference line itself. */
+    fun title(row: InkRow, len: (Double) -> String): String {
+        val dir = if (row.vertical) "세로선" else "가로선"
+        if (abs(row.offset) < 1e-6) return "${row.base.name} 선 위 ($dir)"
+        val side = row.toward?.let { "${it.name} 쪽으로 " } ?: "바깥쪽으로 "
+        return "${row.base.name}에서 $side${len(abs(row.offset))} 띄운 $dir"
+    }
+
+    /**
+     * Where to mark along the line. Each anchor is measured from the reference line just before it, in the
+     * direction of the next one, so a tape can stay hooked on one line for a whole bay:
+     * "X1에서 X2 쪽으로: 500, 2000, 3500".
+     */
+    fun marks(row: InkRow, lines: List<GridLine>, len: (Double) -> String): List<String> {
+        val crossing = lines.filter { it.vertical != row.vertical }
+        val covering = crossing.filter {
+            val margin = (it.to - it.from) * 0.1
+            row.pos >= it.from - margin && row.pos <= it.to + margin
+        }
+        val cand = covering.ifEmpty { crossing }.sortedBy { it.pos }
+        val out = LinkedHashMap<String, ArrayList<String>>()
+        for (i in 0 until row.count) {
+            val t = if (row.vertical) row.pts[i * 2 + 1] else row.pts[i * 2]
+            val eps = 1e-6
+            val k = cand.indexOfLast { it.pos <= t + eps }
+            val head: String
+            var d = 0.0
+            when {
+                cand.isEmpty() -> head = "기준선 없음"
+                k < 0 -> {
+                    head = "${cand[0].name}에서 바깥쪽으로"; d = cand[0].pos - t
+                }
+                abs(t - cand[k].pos) <= eps -> head = "${cand[k].name} 선 위"
+                else -> {
+                    val next = cand.drop(k + 1).firstOrNull { it.name != cand[k].name }
+                    head = cand[k].name + (if (next != null) "에서 ${next.name} 쪽으로" else "에서 바깥쪽으로"); d = t - cand[k].pos
+                }
+            }
+            val list = out.getOrPut(head) { ArrayList() }
+            if (d > eps) list.add(len(d))
+        }
+        return out.map { (head, list) -> if (list.isEmpty()) head else head + ": " + list.joinToString(", ") }
+    }
+}
+
 /** One kind of tray or duct run as labelled on the drawing, e.g. "LV-4 TRAY 1000W FL.4500". */
 class TrayLabel(val name: String, val width: Int, val level: Int, val note: String) {
     val items = ArrayList<TextItem>()
@@ -105,17 +213,72 @@ object Fittings {
     /** True when a block name carries a width and height in the "…W x …H" form used for tray parts. */
     fun isFitting(name: String) = SIZE.containsMatchIn(name)
 
+    private val WIDTH = Regex("(?i)(\\d{2,4})\\s*w")
+
+    /** Tray widths named in a fitting, in order: "1000w_600w_x100h_red_left" gives 1000 and 600. */
+    fun widths(name: String): List<Int> = WIDTH.findAll(name).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+
+    /** A cross (four-way) fitting. */
+    fun isCross(name: String) = isFitting(name) && kind(name) == "크로스"
+
+    /** An odd-size (이형) fitting: it joins trays of different widths, as reducers and unequal tees do. */
+    fun isOdd(name: String) = isFitting(name) && (kind(name) == "레듀서" || widths(name).distinct().size >= 2)
+
+    /** [kind] with "이형" in front for a fitting that joins different widths. */
+    fun label(name: String): String? {
+        val k = kind(name) ?: return if (isOdd(name)) "이형" else null
+        return if (k != "레듀서" && isOdd(name)) "이형 $k" else k
+    }
+
     /** What kind of fitting the name describes, from the usual suffixes; null when none is recognised. */
     fun kind(name: String): String? {
         val u = name.uppercase()
+        fun tag(t: String) = Regex("_(?:$t)(?![A-Z0-9])").containsMatchIn(u)
         return when {
-            Regex("_VE(_|$)").containsMatchIn(u) || u.contains("_VE_") -> "수직 엘보"
-            Regex("_HE(_|$)").containsMatchIn(u) -> "수평 엘보"
-            Regex("_HT(_|$)").containsMatchIn(u) -> "수평 티"
-            Regex("_VT(_|$)").containsMatchIn(u) -> "수직 티"
+            tag("VE|VIE|VOE") -> "수직 엘보"
+            tag("HE") -> "수평 엘보"
+            tag("HT") -> "수평 티"
+            tag("VT") -> "수직 티"
+            tag("HCROSS|CROSS|HX") -> "크로스"
             u.contains("_RED") -> "레듀서"
-            Regex("_\\d+D(_|$)").containsMatchIn(u) -> "엘보"
+            tag("\\d+D") -> "엘보"
             else -> null
+        }
+    }
+}
+
+/** Sorts material and symbol names into the categories an installer orders by. */
+object Materials {
+    const val OTHER = "기타"
+    const val ODD = "이형(레듀서 포함)"
+    val ORDER = listOf("트레이", "엘보", "티", "크로스", ODD, "조인트", "찬넬", "앙카·볼트", "행거·서포트", "레이스웨이", OTHER)
+
+    private fun has(u: String, vararg words: String) = words.any { u.contains(it) }
+
+    fun category(name: String): String {
+        val u = name.uppercase()
+        if (Fittings.isFitting(name)) {
+            // crosses and odd-size parts get their own headings, whatever else they are
+            if (Fittings.isCross(name)) return "크로스"
+            if (Fittings.isOdd(name)) return ODD
+            return when (Fittings.kind(name)) {
+                "수직 엘보", "수평 엘보", "엘보" -> "엘보"
+                "수평 티", "수직 티" -> "티"
+                else -> if (has(u, "JOINT", "COUPL", "SPLICE")) "조인트" else "트레이"
+            }
+        }
+        // supports first: "TRAY HANGER" is a hanger, not a tray
+        return when {
+            has(u, "ANCHOR", "ANCHER", "앙카", "앵커", "BOLT", "볼트") -> "앙카·볼트"
+            has(u, "HANGER", "행거", "SUPPORT", "서포트", "달대", "BRACKET", "브라켓", "가설변대") -> "행거·서포트"
+            has(u, "JOINT", "조인트", "COUPL", "커플", "SPLICE", "이음") -> "조인트"
+            has(u, "ELBOW", "엘보") -> "엘보"
+            has(u, "CROSS", "크로스") -> "크로스"
+            has(u, "REDUCER", "레듀서", "리듀서", "이형") -> ODD
+            has(u, "CHANNEL", "찬넬", "채널") -> "찬넬"
+            has(u, "RACEWAY", "레이스웨이") -> "레이스웨이"
+            has(u, "TRAY", "트레이") -> "트레이"
+            else -> OTHER
         }
     }
 }

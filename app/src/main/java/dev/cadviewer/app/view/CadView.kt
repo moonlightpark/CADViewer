@@ -302,6 +302,20 @@ class CadView(context: Context) : View(context) {
     }
 
     /** Centres the view on an absolute drawing point without changing the zoom unless it is very far out. */
+    private var doubleTapTime = 0L
+
+    /** Moves the view to the middle of the drawing without changing the zoom. */
+    fun centerDrawing() {
+        val sp = space ?: return
+        if (sp.isEmpty) return
+        val inset = topInset.coerceIn(0, height / 2)
+        cx = (sp.minX + sp.maxX) / 2.0
+        cy = (sp.minY + sp.maxY) / 2.0 + inset / (2 * scale)
+        fitted = false
+        redraw()
+        listener?.onMessage("도면 중앙으로 이동했습니다")
+    }
+
     fun zoomToPoint(x: Double, y: Double) {
         val sp = space ?: return
         cx = x - sp.ox; cy = y - sp.oy
@@ -685,6 +699,8 @@ class CadView(context: Context) : View(context) {
     private fun drawOverlays(c: Canvas) {
         val sp = space ?: return
         drawGrid(c, sp)
+        drawInk(c, sp)
+        drawFitMarks(c)
         highlight?.let { t ->
             val x = sx(t.x.toDouble())
             val y = sy(t.y.toDouble())
@@ -737,14 +753,122 @@ class CadView(context: Context) : View(context) {
      * Reference lines through the drawing's X/Y grid labels. Each line carries its name at the edge of the
      * screen it enters from, so the grid stays readable when zoomed in far from the labels themselves.
      */
+    /** Positions to ring on the drawing with a tag, e.g. cross and odd-size tray fittings. Points are relative to the space origin. */
+    class FitMark(val pts: FloatArray, val color: Int, val tag: String)
+
+    var fitMarks: List<FitMark>? = null
+        set(v) {
+            field = v; invalidate()
+        }
+
+    private fun drawFitMarks(c: Canvas) {
+        val marks = fitMarks ?: return
+        val r = 11f * density
+        var shown = 0
+        for (m in marks) for (i in 0 until m.pts.size / 2) {
+            val x = sx(m.pts[i * 2].toDouble())
+            val y = sy(m.pts[i * 2 + 1].toDouble())
+            if (x < -r || x > width + r || y < topInset - r || y > height + r) continue
+            shown++
+        }
+        for (m in marks) {
+            annoPaint.color = m.color; annoPaint.strokeWidth = 3f * density
+            for (i in 0 until m.pts.size / 2) {
+                val x = sx(m.pts[i * 2].toDouble())
+                val y = sy(m.pts[i * 2 + 1].toDouble())
+                if (x < -r || x > width + r || y < topInset - r || y > height + r) continue
+                c.drawCircle(x, y, r, annoPaint)
+                // tags only while few enough marks are in view to read them
+                if (shown <= 30) label(c, m.tag, x, y - r - 9 * density, m.color)
+            }
+        }
+        annoPaint.strokeWidth = 2f * density
+    }
+
+    /** Chalk lines for anchor marking, shown over the drawing while set (see [InkPlan]). */
+    var inkRows: List<dev.cadviewer.app.cad.InkRow>? = null
+        set(v) {
+            field = v; invalidate()
+        }
+
+    private fun drawInk(c: Canvas, sp: Space) {
+        val rows = inkRows ?: return
+        val k = 5f * density
+        val old = gridPaint.color
+        gridPaint.color = INK_COLOR; gridPaint.alpha = 255
+        annoPaint.color = INK_COLOR; annoPaint.strokeWidth = 2f * density
+        // labels only while few enough lines are in view to read them
+        class Vis(val i: Int, val x0: Float, val y0: Float, val x1: Float, val y1: Float)
+        val vis = ArrayList<Vis>()
+        for ((i, r) in rows.withIndex()) {
+            val n = r.count
+            if (n == 0) continue
+            // run the line back to the reference line the first distance is measured from
+            var a = if (r.vertical) r.pts[1] else r.pts[0]
+            var b = if (r.vertical) r.pts[n * 2 - 1] else r.pts[n * 2 - 2]
+            GridLocator.nearest(sp.gridLines, !r.vertical, r.pts[0], r.pts[1])?.let { a = min(a, it.line.pos) }
+            GridLocator.nearest(sp.gridLines, !r.vertical, r.pts[n * 2 - 2], r.pts[n * 2 - 1])?.let { b = max(b, it.line.pos) }
+            val x0 = (if (r.vertical) sx(r.pos) else sx(a)).coerceIn(-LIMIT, LIMIT)
+            val x1 = (if (r.vertical) sx(r.pos) else sx(b)).coerceIn(-LIMIT, LIMIT)
+            val y0 = (if (r.vertical) sy(a) else sy(r.pos)).coerceIn(-LIMIT, LIMIT)
+            val y1 = (if (r.vertical) sy(b) else sy(r.pos)).coerceIn(-LIMIT, LIMIT)
+            if (max(x0, x1) < 0 || min(x0, x1) > width || max(y0, y1) < topInset || min(y0, y1) > height) continue
+            tmpPath.rewind(); tmpPath.moveTo(x0, y0); tmpPath.lineTo(x1, y1)
+            c.drawPath(tmpPath, gridPaint)
+            for (j in 0 until n) {
+                val x = sx(r.pts[j * 2])
+                val y = sy(r.pts[j * 2 + 1])
+                if (x < -20 || x > width + 20 || y < -20 || y > height + 20) continue
+                c.drawLine(x - k, y - k, x + k, y + k, annoPaint)
+                c.drawLine(x - k, y + k, x + k, y - k, annoPaint)
+            }
+            vis.add(Vis(i, x0, y0, x1, y1))
+        }
+        if (vis.size <= 24) for (v in vis) {
+            val r = rows[v.i]
+            val s = (v.i + 1).toString() + ") " + r.base.name + (if (abs(r.offset) < 1e-6) " 선 위" else " " + Fmt.length(abs(r.offset)))
+            // anchor the label where the line is on screen
+            val lx = ((max(min(v.x0, v.x1), 0f) + min(max(v.x0, v.x1), width.toFloat())) / 2)
+            val ly = ((max(min(v.y0, v.y1), topInset.toFloat()) + min(max(v.y0, v.y1), height.toFloat())) / 2)
+            if (r.vertical) label(c, s, lx + labelPaint.measureText(s) / 2 + 10 * density, ly, INK_COLOR) else label(c, s, lx, ly - 11 * density, INK_COLOR)
+        }
+        gridPaint.color = old
+    }
+
     private fun drawGrid(c: Canvas, sp: Space) {
         val lines = sp.gridLines
         if (!gridOn || lines.isEmpty()) return
         val top = topInset + 4 * density
         val tagH = gridText.textSize
+        // A drawing may hold several plans, each with its own X/Y grid. Only the plan that dominates the
+        // screen gets its grid drawn; zoomed out over many plans, none does.
+        var only = -1
+        val boxes = sp.gridBoxes
+        if (boxes.size > 1) {
+            only = -2
+            var bestArea = 0f
+            val viewH = height - topInset
+            for (g in boxes.indices) {
+                val b = boxes[g]
+                val l = sx(b[0].toDouble())
+                val r = sx(b[2].toDouble())
+                val t = sy(b[3].toDouble())
+                val bt = sy(b[1].toDouble())
+                val w = min(r, width.toFloat()) - max(l, 0f)
+                val h = min(bt, height.toFloat()) - max(t, topInset.toFloat())
+                if (w <= 0 || h <= 0) continue
+                // big enough on screen: the visible part spans 40% of the view one way or the other
+                if (w < 0.4f * width && h < 0.4f * viewH) continue
+                if (w * h > bestArea) {
+                    bestArea = w * h; only = g
+                }
+            }
+            if (only == -2) return
+        }
         var lastTag = -1e9f
         var lastVertical = true
         for (g in lines) {
+            if (only >= 0 && g.group != only) continue
             val color = if (g.name[0] == 'X') 0xFFFF5CCB.toInt() else 0xFF35D0FF.toInt()
             if (g.vertical != lastVertical) {
                 lastVertical = g.vertical; lastTag = -1e9f
@@ -1584,8 +1708,14 @@ class CadView(context: Context) : View(context) {
                     addAnno(Anno("sketch", sketch.toDoubleArray(), "", Store.annoColor, space!!.name))
                 } else if (!moved && !multi && e.eventTime - downTime < 500) {
                     val dbl = tool == null && e.eventTime - lastTapTime < 300 && hypot(e.x - lastTapX, e.y - lastTapY) < 40 * density
-                    if (dbl) {
-                        zoomAt(e.x, e.y, 2.0); redrawView(); lastTapTime = 0
+                    val triple = tool == null && e.eventTime - doubleTapTime < 350 && hypot(e.x - lastTapX, e.y - lastTapY) < 40 * density
+                    if (triple) {
+                        // third tap: take back the double-tap zoom and go to the middle of the drawing
+                        doubleTapTime = 0
+                        zoomAt(e.x, e.y, 0.5)
+                        centerDrawing()
+                    } else if (dbl) {
+                        zoomAt(e.x, e.y, 2.0); redrawView(); lastTapTime = 0; doubleTapTime = e.eventTime
                     } else {
                         lastTapTime = e.eventTime; lastTapX = e.x; lastTapY = e.y
                         onTap(e.x, e.y)
@@ -1613,6 +1743,9 @@ class CadView(context: Context) : View(context) {
         private const val SNAP_DP = 20f
         private const val DIM = 45
         val MATERIAL_COLOR = 0xFF4FC3F7.toInt()
+        val INK_COLOR = 0xFFFF7043.toInt()
+        val CROSS_COLOR = 0xFFFF4FD8.toInt()
+        val ODD_COLOR = 0xFF00E5FF.toInt()
         /** done, in progress, needs checking */
         val MARK_COLORS = intArrayOf(0xFF2ECC71.toInt(), 0xFFF5C518.toInt(), 0xFFFF5252.toInt())
         val MARK_NAMES = arrayOf("완료", "진행 중", "확인 필요")

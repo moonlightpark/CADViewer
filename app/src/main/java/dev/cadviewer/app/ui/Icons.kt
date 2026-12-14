@@ -78,6 +78,8 @@ object Icons {
         "mark" to "$CIRCLE|M8 12l3 3 5-6",
         "gridpos" to "M6 3v18|M3 17h18|M6 9h8|M14 9v8|M14 9h.01",
         "pitch" to "M3 12h18|M3 8v8|M9 9.5v5|M15 9.5v5|M21 8v8",
+        "oddcross" to "M12 3v18|M3 12h18|M8.5 8.5h7v7h-7z",
+        "inkline" to "M4 17L20 7|M4 13.5v7|M20 3.5v7|M9 20h6",
         "count" to "M4 6h.01|M8 6h12|M4 12h.01|M8 12h12|M4 18h.01|M8 18h12",
         "traylist" to "M3 8h18|M3 16h18|M7 8v8|M12 8v8|M17 8v8",
         "status" to "M5 4h14v16H5z|M8 9l2 2 3-3|M8 15h8",

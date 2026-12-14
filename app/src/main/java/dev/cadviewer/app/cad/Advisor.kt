@@ -115,8 +115,8 @@ object Advisor {
         if (trays.isNotEmpty()) {
             val levels = trays.map { it.level }
             val bySystem = trays.groupBy { system(it.name) ?: "기타" }.entries.sortedByDescending { it.value.size }
-            out.add("트레이와 덕트 표기가 ${trays.size}종 있습니다 (" + bySystem.joinToString(", ") { "${it.key} ${it.value.size}종" } +
-                "). 설치 높이는 FL ${n(levels.min())}~${n(levels.max())}입니다.")
+            out.add("트레이와 덕트 표기가 ${trays.size}종 있습니다.\n" + bySystem.joinToString("\n") { "  - ${it.key} ${it.value.size}종" } +
+                "\n설치 높이는 FL ${n(levels.min())}~${n(levels.max())}입니다.")
         } else {
             val trayLayers = d.layers.count { it.highlight }
             if (trayLayers > 0) out.add("트레이 설치와 관련된 레이어가 ${trayLayers}개 있습니다. 형광색으로 표시된 부분입니다.")
@@ -128,13 +128,51 @@ object Advisor {
                 val nums = names.mapNotNull { Regex("\\d+").find(it)?.value?.toIntOrNull() }
                 return if (nums.isEmpty()) null else "$f${nums.min()}~$f${nums.max()}"
             }
-            out.add("기준선은 " + listOfNotNull(range('X'), range('Y')).joinToString(", ") + "입니다. 분홍과 하늘색 점선이며, 위치는 이 기준선에서의 거리로 말합니다.")
+            out.add("기준선은 " + listOfNotNull(range('X'), range('Y')).joinToString(", ") + "입니다.\n분홍과 하늘색 점선이며, 위치는 이 기준선에서의 거리로 말합니다.")
         }
         val symbols = sp.blockStats.values.filter { it.highlighted }.sortedByDescending { it.count }.take(4)
-        if (symbols.isNotEmpty()) out.add("지지물 기호: " + symbols.joinToString(", ") { "${it.name} ${n(it.count)}개" } + ".")
-        out.add("읽는 순서: ① 기준선으로 위치를 잡고 ② 형광색 트레이 경로를 따라가며 ③ 표기에서 폭(W)과 높이(FL)를 확인하고 ④ 앙카와 행거 위치를 봅니다.")
+        if (symbols.isNotEmpty()) out.add("지지물 기호\n" + symbols.joinToString("\n") { "  - ${it.name} ${n(it.count)}개" })
+        if (hasChannelWork(d, sp)) out.add("찬넬이나 그네 표기가 있습니다.\n아래 조립피팅 자재 구성도를 누르면 크게 볼 수 있습니다.")
+        out.add("읽는 순서\n① 기준선으로 위치를 잡습니다.\n② 형광색 트레이 경로를 따라갑니다.\n③ 표기에서 폭(W)과 높이(FL)를 확인합니다.\n④ 앙카와 행거 위치를 봅니다.")
         out.add("궁금한 선이나 글자를 탭하면 설명이 나옵니다.")
-        return out.joinToString("\n")
+        return out.joinToString("\n\n")
+    }
+
+    private val CHANNEL_WORDS = listOf("찬넬", "채널", "CHANNEL", "그네", "TRAPEZE")
+
+    /** Assembly fittings used when setting vertical channels and trapeze (그네) hangers; shown with the chart image. */
+    val CHANNEL_FITTINGS = listOf(
+        "11  5HOLE 1방향  89×55×6T",
+        "12  5HOLE 1방향 (좌)  106×49×6T",
+        "13  5HOLE 직각 1방향 (우)  106×49×6T",
+        "14  6HOLE 직각 2방향 (좌)  106×49×6T",
+        "15  7HOLE 1방향 (좌)  106×55×6T",
+        "16  7HOLE 1방향 (우)  106×55×6T",
+        "17  8HOLE 양방향  106×49×6T",
+        "18  9HOLE 직각 3방향  106×49×6T",
+    )
+
+    /** True when a name or text is about channel or trapeze work. */
+    fun isChannelWork(name: String?): Boolean {
+        if (name == null) return false
+        val u = name.uppercase()
+        return CHANNEL_WORDS.any { u.contains(it) }
+    }
+
+    fun hasChannelWork(d: Drawing, sp: Space): Boolean =
+        d.layers.any { isChannelWork(it.name) } || sp.blockStats.keys.any { isChannelWork(it) } || sp.texts.any { t -> t.lines.any { isChannelWork(it) } }
+
+    fun channelChart(): String = "수직 찬넬과 그네 작업에 쓰는 조립피팅입니다.\n구멍은 모두 HEX BOLT 1/2\"용입니다.\n" +
+        CHANNEL_FITTINGS.joinToString("\n") { "  - $it" } + "\n아래 그림을 누르면 크게 볼 수 있습니다."
+
+    /**
+     * Lays an explanation out for the guide card: one sentence per line, with a blank line between
+     * paragraphs. Text that already has blank lines (the overview) is left as it is.
+     */
+    fun wrap(text: String): String {
+        if (text.contains("\n\n")) return text
+        return text.split('\n').filter { it.isNotBlank() }
+            .joinToString("\n\n") { it.trim().replace(Regex("(?<=[^\\d\\s]\\.)\\s+(?=\\S)"), "\n") }
     }
 }
 

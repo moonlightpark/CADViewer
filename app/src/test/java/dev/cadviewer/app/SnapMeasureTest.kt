@@ -304,6 +304,32 @@ class SnapMeasureTest {
         assertEquals(6, g.size)
         assertTrue(g.all { it.vertical && it.to - it.from <= 10000.0 + 1e-6 })
         assertEquals(2, g.count { it.name == "X1" })
+        // each plan is its own group, with its own extent
+        assertEquals(2, g.map { it.group }.distinct().size)
+        val boxes = dev.cadviewer.app.cad.GridLines.boxes(g)
+        assertEquals(2, boxes.size)
+        assertTrue(boxes.all { it[2] - it[0] == 10000f })
+        assertEquals(1, g.filter { it.pos < 100000 }.map { it.group }.distinct().size)
+    }
+
+    @Test
+    fun xAndYLinesOfOnePlanShareAGroup() {
+        val sp = Space("m")
+        for (i in 1..5) {
+            label(sp, "X$i", (i - 1) * 6000.0, -1000.0); label(sp, "X$i", (i - 1) * 6000.0, 16000.0)
+        }
+        for (j in 1..4) label(sp, "Y$j", -1000.0, (j - 1) * 5000.0)
+        // a second plan far to the right
+        for (i in 1..4) label(sp, "X$i", 500000 + (i - 1) * 6000.0, 0.0)
+        for (j in 1..3) label(sp, "Y$j", 499000.0, 2000 + (j - 1) * 5000.0)
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        val near = g.filter { (if (it.vertical) it.pos else it.from) < 100000 }
+        val far = g.filter { (if (it.vertical) it.pos else it.from) > 100000 }
+        assertEquals(9, near.size); assertEquals(7, far.size)
+        assertEquals(1, near.map { it.group }.distinct().size)
+        assertEquals(1, far.map { it.group }.distinct().size)
+        assertTrue(near[0].group != far[0].group)
+        assertEquals(2, sp.apply { gridLines = g }.gridBoxes.size)
     }
 
     @Test
@@ -488,5 +514,72 @@ class SnapMeasureTest {
         assertEquals("24750000mm²", Units.area(5500.0 * 4500.0, 1.0, 0, 1, -1))
         assertEquals("247500m²", Units.area(5500.0 * 4500.0, 100.0, 0, 2, -1))
         assertEquals("6.452m²", Units.area(100.0 * 100.0, 1.0, 2, 2, -1))   // 100 in × 100 in
+    }
+
+    @Test
+    fun materialsFallIntoCategories() {
+        val m = dev.cadviewer.app.cad.Materials
+        assertEquals("엘보", m.category("300wx100h_90d_ve_out"))
+        assertEquals("엘보", m.category("300wx100h_90d_r450"))
+        assertEquals(m.ODD, m.category("1000w_900w_X100h_ht"))
+        assertEquals("티", m.category("300wx100h_ht"))
+        assertEquals("티", m.category("1000wx100h_vt-"))
+        assertEquals("크로스", m.category("1000w_600w_x100h_hcross"))
+        assertEquals("크로스", m.category("1000wx100h_hcross"))
+        assertEquals("엘보", m.category("1000wx100h_vie"))
+        assertEquals("엘보", m.category("1000wx100h_voe"))
+        assertEquals(m.ODD, m.category("1000w_300w_x100h_red_left"))
+        val f = dev.cadviewer.app.cad.Fittings
+        assertEquals(listOf(1000, 300), f.widths("1000w_300w_x100h_red_left"))
+        assertTrue(f.isOdd("1000w_900w_X100h_ht")); assertTrue(!f.isOdd("300wx100h_ht")); assertTrue(f.isCross("1000wx100h_hcross"))
+        assertEquals("이형 수평 티", f.label("1000w_900w_X100h_ht")); assertEquals("레듀서", f.label("1000w_300w_x100h_red_left"))
+        assertEquals("수평 엘보", f.label("300wx100h_90d_he"))
+        assertEquals("트레이", m.category("1000wx100h"))
+        assertEquals("트레이", m.category("트레이 W600"))
+        assertEquals("행거·서포트", m.category("TRAY HANGER"))
+        assertEquals("앙카·볼트", m.category("ANCHOR6"))
+        assertEquals("찬넬", m.category("C찬넬 41x41"))
+        assertEquals("조인트", m.category("JOINT PLATE"))
+        assertEquals("기타", m.category("A_C12345"))
+        assertTrue(m.ORDER.containsAll(listOf("트레이", "찬넬", "엘보", "조인트")))
+    }
+
+    @Test
+    fun inkPlanGroupsAnchorsIntoLinesFromTheGrid() {
+        val plan = dev.cadviewer.app.cad.InkPlan
+        fun gl(name: String, vertical: Boolean, pos: Double) = dev.cadviewer.app.cad.GridLine(name, vertical, pos, 0.0, 30000.0)
+        val g = listOf(gl("X1", true, 0.0), gl("X2", true, 8000.0), gl("X3", true, 16000.0), gl("Y1", false, 0.0), gl("Y2", false, 6000.0))
+        val fmt = { v: Double -> Math.round(v).toString() }
+        // four anchors on a line 600 above Y2, and two more straight below the last one
+        val pts = doubleArrayOf(500.0, 6600.0, 2000.0, 6600.0, 3500.0, 6600.0, 8500.0, 6600.0, 8500.0, 4000.0, 8500.0, 2500.0)
+        val rows = plan.build(pts, g)
+        assertEquals(2, rows.size)
+        val h = rows.first { !it.vertical }
+        val v = rows.first { it.vertical }
+        assertEquals(4, h.count); assertEquals(2, v.count)
+        assertEquals("Y2에서 바깥쪽으로 600 띄운 가로선", plan.title(h, fmt))
+        assertEquals(listOf("X1에서 X2 쪽으로: 500, 2000, 3500", "X2에서 X3 쪽으로: 500"), plan.marks(h, g, fmt))
+        assertEquals("X2에서 X3 쪽으로 500 띄운 세로선", plan.title(v, fmt))
+        assertEquals(listOf("Y1에서 Y2 쪽으로: 2500, 4000"), plan.marks(v, g, fmt))
+        // anchors on a reference line itself
+        val on = plan.build(doubleArrayOf(1000.0, 6000.0, 8000.0, 6000.0), g)
+        assertEquals(1, on.size)
+        assertEquals("Y2 선 위 (가로선)", plan.title(on[0], fmt))
+        assertEquals(listOf("X1에서 X2 쪽으로: 1000", "X2 선 위"), plan.marks(on[0], g, fmt))
+        assertTrue(plan.isAnchor("ANCHOR6")); assertTrue(plan.isAnchor("M12 앙카")); assertTrue(!plan.isAnchor("TRAY HANGER"))
+        assertTrue(plan.build(pts, emptyList()).isEmpty())
+    }
+
+    @Test
+    fun adviceTextBreaksIntoLines() {
+        val a = dev.cadviewer.app.cad.Advisor
+        assertEquals("첫 문장입니다.\n둘째 문장입니다.\n\n레이어 설명입니다.", a.wrap("첫 문장입니다. 둘째 문장입니다.\n레이어 설명입니다."))
+        // numbers and labels with dots stay together
+        assertEquals("높이는 FL.4500 이고 폭은 1.5 m 입니다.", a.wrap("높이는 FL.4500 이고 폭은 1.5 m 입니다."))
+        assertEquals("이미\n\n나뉜 글", a.wrap("이미\n\n나뉜 글"))
+        assertTrue(a.isChannelWork("수직 찬넬 41x41")); assertTrue(a.isChannelWork("그네 작업")); assertTrue(a.isChannelWork("C-CHANNEL"))
+        assertTrue(!a.isChannelWork("LV-4 TRAY 1000W FL.4500")); assertTrue(!a.isChannelWork(null))
+        assertEquals(8, a.CHANNEL_FITTINGS.size)
+        assertTrue(a.channelChart().contains("17  8HOLE 양방향  106×49×6T"))
     }
 }

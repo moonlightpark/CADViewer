@@ -130,6 +130,13 @@ class Space(val name: String) {
 
     /** reference lines derived from X/Y grid labels, ordered by position within each direction */
     var gridLines: List<GridLine> = emptyList()
+        set(v) {
+            field = v; gridBoxes = GridLines.boxes(v)
+        }
+
+    /** extent of each plan's grid (see [GridLine.group]): minX, minY, maxX, maxY */
+    var gridBoxes: Array<FloatArray> = emptyArray()
+        private set
 
     /** use counts of named blocks (symbols such as hangers, anchors, brackets), keyed by display name */
     val blockStats = HashMap<String, BlockStat>()
