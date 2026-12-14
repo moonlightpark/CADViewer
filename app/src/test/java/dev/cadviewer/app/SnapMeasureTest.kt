@@ -560,6 +560,9 @@ class SnapMeasureTest {
         assertEquals("Y2에서 바깥쪽으로 600 띄운 가로선", plan.title(h, fmt))
         assertEquals(listOf("X1에서 X2 쪽으로: 500, 2000, 3500", "X2에서 X3 쪽으로: 500"), plan.marks(h, g, fmt))
         assertEquals("X2에서 X3 쪽으로 500 띄운 세로선", plan.title(v, fmt))
+        assertEquals(listOf("X1 500, Y2 600", "X1 2000, Y2 600", "X1 3500, Y2 600", "X2 500, Y2 600"), plan.labels(h, g, fmt))
+        assertEquals(listOf("X2 500, Y1 2500", "X2 500, Y1 4000"), plan.labels(v, g, fmt))
+        assertTrue(!plan.isAnchor("BALANCE")); assertTrue(!plan.isAnchor("ENTRANCE"))
         assertEquals(listOf("Y1에서 Y2 쪽으로: 2500, 4000"), plan.marks(v, g, fmt))
         // anchors on a reference line itself
         val on = plan.build(doubleArrayOf(1000.0, 6000.0, 8000.0, 6000.0), g)
@@ -581,5 +584,21 @@ class SnapMeasureTest {
         assertTrue(!a.isChannelWork("LV-4 TRAY 1000W FL.4500")); assertTrue(!a.isChannelWork(null))
         assertEquals(8, a.CHANNEL_FITTINGS.size)
         assertTrue(a.channelChart().contains("17  8HOLE 양방향  106×49×6T"))
+    }
+
+    @Test
+    fun threadedRodIsItsOwnMaterial() {
+        val r = dev.cadviewer.app.cad.Rods
+        val m = dev.cadviewer.app.cad.Materials
+        assertTrue(r.isRod("전산볼트 M10")); assertTrue(r.isRod("THREADED ROD 3/8")); assertTrue(r.isRod("M10 ROD")); assertTrue(!r.isRod("ELECTRODE")); assertTrue(!r.isRod("ANCHOR BOLT"))
+        assertEquals(m.ROD, m.category("전산볼트 M10")); assertEquals("앙카·볼트", m.category("HEX BOLT"))
+        assertTrue(m.ORDER.contains(m.ROD))
+        assertTrue(dev.cadviewer.app.cad.InkPlan.isAnchor("전산볼트 M10"))
+        // 700 long from 3000 stock: 4 per bar, 30 rods need 8 bars, 3000 left over
+        val p = r.plan(700.0, 30, 3000.0)!!
+        assertEquals(4, p.perBar); assertEquals(8, p.bars); assertEquals(3000.0, p.rest, 1e-9)
+        assertEquals(3, r.plan(1000.0, 7, 3000.0)!!.bars)
+        assertTrue(r.plan(3500.0, 2, 3000.0) == null)
+        assertTrue(dev.cadviewer.app.cad.Advisor.text("전산볼트 M10")!!.contains("전산볼트"))
     }
 }

@@ -800,6 +800,8 @@ class CadView(context: Context) : View(context) {
         // labels only while few enough lines are in view to read them
         class Vis(val i: Int, val x0: Float, val y0: Float, val x1: Float, val y1: Float)
         val vis = ArrayList<Vis>()
+        val points = ArrayList<FloatArray>()
+        var labelled = false
         for ((i, r) in rows.withIndex()) {
             val n = r.count
             if (n == 0) continue
@@ -821,10 +823,29 @@ class CadView(context: Context) : View(context) {
                 if (x < -20 || x > width + 20 || y < -20 || y > height + 20) continue
                 c.drawLine(x - k, y - k, x + k, y + k, annoPaint)
                 c.drawLine(x - k, y + k, x + k, y - k, annoPaint)
+                points.add(floatArrayOf(x, y, i.toFloat(), j.toFloat()))
             }
             vis.add(Vis(i, x0, y0, x1, y1))
         }
-        if (vis.size <= 24) for (v in vis) {
+        // each anchor carries both distances, X and Y; a label that would cover one already drawn waits
+        // until the view is zoomed in far enough
+        if (points.size <= 60) {
+            val cache = HashMap<Int, List<String>>()
+            val taken = ArrayList<FloatArray>()
+            for (p in points) {
+                val ri = p[2].toInt()
+                val texts = cache.getOrPut(ri) { dev.cadviewer.app.cad.InkPlan.labels(rows[ri], sp.gridLines) { Fmt.length(it) } }
+                val t = texts[p[3].toInt()]
+                val hw = labelPaint.measureText(t) / 2 + 10 * density
+                val hh = labelPaint.textSize
+                val y = p[1] + 20 * density
+                if (taken.any { abs(it[0] - p[0]) < it[2] + hw && abs(it[1] - y) < it[3] + hh }) continue
+                taken.add(floatArrayOf(p[0], y, hw, hh))
+                label(c, t, p[0], y, INK_COLOR)
+            }
+            labelled = taken.size == points.size
+        }
+        if (vis.size <= 24 && !labelled) for (v in vis) {
             val r = rows[v.i]
             val s = (v.i + 1).toString() + ") " + r.base.name + (if (abs(r.offset) < 1e-6) " 선 위" else " " + Fmt.length(abs(r.offset)))
             // anchor the label where the line is on screen

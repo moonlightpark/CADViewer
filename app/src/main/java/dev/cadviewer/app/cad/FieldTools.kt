@@ -46,11 +46,12 @@ class InkRow(val vertical: Boolean, val base: GridLine, val offset: Double, val 
 
 /** Works out the chalk lines needed to mark a set of anchor positions from the X/Y reference lines. */
 object InkPlan {
-    private val ANCHOR = listOf("ANCHOR", "ANCHER", "앙카", "앵커", "ANC")
+    private val ANCHOR = listOf("ANCHOR", "ANCHER", "앙카", "앵커")
 
     fun isAnchor(name: String): Boolean {
         val u = name.uppercase()
-        return ANCHOR.any { u.contains(it) }
+        // rods hang from anchors, so their positions are marked the same way
+        return ANCHOR.any { u.contains(it) } || Rods.isRod(name)
     }
 
     /**
@@ -102,38 +103,55 @@ object InkPlan {
         return "${row.base.name}에서 $side${len(abs(row.offset))} 띄운 $dir"
     }
 
-    /**
-     * Where to mark along the line. Each anchor is measured from the reference line just before it, in the
-     * direction of the next one, so a tape can stay hooked on one line for a whole bay:
-     * "X1에서 X2 쪽으로: 500, 2000, 3500".
-     */
-    fun marks(row: InkRow, lines: List<GridLine>, len: (Double) -> String): List<String> {
-        val crossing = lines.filter { it.vertical != row.vertical }
-        val covering = crossing.filter {
+    /** Reference lines crossing [row], nearest plan first, sorted along the row. */
+    private fun crossing(row: InkRow, lines: List<GridLine>): List<GridLine> {
+        val all = lines.filter { it.vertical != row.vertical }
+        val covering = all.filter {
             val margin = (it.to - it.from) * 0.1
             row.pos >= it.from - margin && row.pos <= it.to + margin
         }
-        val cand = covering.ifEmpty { crossing }.sortedBy { it.pos }
+        return covering.ifEmpty { all }.sortedBy { it.pos }
+    }
+
+    /**
+     * Anchor [i] of [row] against the crossing reference lines: the line just before it, the next line it is
+     * measured towards (null at the edge of the grid) and the distance. A tape can stay hooked on one line
+     * for a whole bay this way. Null when there are no crossing lines.
+     */
+    fun along(row: InkRow, cand: List<GridLine>, i: Int): Triple<GridLine, GridLine?, Double>? {
+        if (cand.isEmpty()) return null
+        val t = if (row.vertical) row.pts[i * 2 + 1] else row.pts[i * 2]
+        val k = cand.indexOfLast { it.pos <= t + 1e-6 }
+        if (k < 0) return Triple(cand[0], null, cand[0].pos - t)
+        return Triple(cand[k], cand.drop(k + 1).firstOrNull { it.name != cand[k].name }, t - cand[k].pos)
+    }
+
+    /** Both distances of every anchor on [row], e.g. "X1 1500, Y2 2050": first along the line, then the line's own offset. */
+    fun labels(row: InkRow, lines: List<GridLine>, len: (Double) -> String): List<String> {
+        val cand = crossing(row, lines)
+        val own = row.base.name + " " + len(abs(row.offset))
+        return (0 until row.count).map { i ->
+            val a = along(row, cand, i)
+            val other = if (a == null) "" else a.first.name + " " + len(abs(a.third))
+            // X before Y, whichever way the line runs
+            listOf(other, own).filter { it.isNotEmpty() }.sortedBy { it[0] != 'X' }.joinToString(", ")
+        }
+    }
+
+    /** Where to mark along the line, one text row per bay: "X1에서 X2 쪽으로: 500, 2000, 3500". */
+    fun marks(row: InkRow, lines: List<GridLine>, len: (Double) -> String): List<String> {
+        val cand = crossing(row, lines)
         val out = LinkedHashMap<String, ArrayList<String>>()
         for (i in 0 until row.count) {
-            val t = if (row.vertical) row.pts[i * 2 + 1] else row.pts[i * 2]
-            val eps = 1e-6
-            val k = cand.indexOfLast { it.pos <= t + eps }
-            val head: String
-            var d = 0.0
-            when {
-                cand.isEmpty() -> head = "기준선 없음"
-                k < 0 -> {
-                    head = "${cand[0].name}에서 바깥쪽으로"; d = cand[0].pos - t
-                }
-                abs(t - cand[k].pos) <= eps -> head = "${cand[k].name} 선 위"
-                else -> {
-                    val next = cand.drop(k + 1).firstOrNull { it.name != cand[k].name }
-                    head = cand[k].name + (if (next != null) "에서 ${next.name} 쪽으로" else "에서 바깥쪽으로"); d = t - cand[k].pos
-                }
+            val a = along(row, cand, i)
+            val head = when {
+                a == null -> "기준선 없음"
+                abs(a.third) <= 1e-6 -> "${a.first.name} 선 위"
+                a.second != null -> "${a.first.name}에서 ${a.second!!.name} 쪽으로"
+                else -> "${a.first.name}에서 바깥쪽으로"
             }
             val list = out.getOrPut(head) { ArrayList() }
-            if (d > eps) list.add(len(d))
+            if (a != null && abs(a.third) > 1e-6) list.add(len(abs(a.third)))
         }
         return out.map { (head, list) -> if (list.isEmpty()) head else head + ": " + list.joinToString(", ") }
     }
@@ -247,11 +265,33 @@ object Fittings {
     }
 }
 
+/** Threaded rod (전산볼트): the rods trays and channels hang from, cut to length from stock bars. */
+object Rods {
+    private val ROD = Regex("(^|[^A-Z])ROD([^A-Z]|$)")
+
+    fun isRod(name: String): Boolean {
+        val u = name.uppercase()
+        return u.contains("전산") || u.contains("THREAD") || ROD.containsMatchIn(u)
+    }
+
+    /** [bars] stock bars give [count] rods of [length], [perBar] from each; [rest] is left over in total. */
+    class Plan(val perBar: Int, val bars: Int, val rest: Double)
+
+    /** Null when a rod is longer than the stock bar or the numbers make no sense. The saw cut width is ignored. */
+    fun plan(length: Double, count: Int, stock: Double): Plan? {
+        if (length <= 0 || stock <= 0 || count <= 0 || length > stock + 1e-9) return null
+        val per = Math.floor(stock / length + 1e-9).toInt()
+        val bars = (count + per - 1) / per
+        return Plan(per, bars, bars * stock - count * length)
+    }
+}
+
 /** Sorts material and symbol names into the categories an installer orders by. */
 object Materials {
     const val OTHER = "기타"
+    const val ROD = "전산볼트"
     const val ODD = "이형(레듀서 포함)"
-    val ORDER = listOf("트레이", "엘보", "티", "크로스", ODD, "조인트", "찬넬", "앙카·볼트", "행거·서포트", "레이스웨이", OTHER)
+    val ORDER = listOf("트레이", "엘보", "티", "크로스", ODD, "조인트", "찬넬", ROD, "앙카·볼트", "행거·서포트", "레이스웨이", OTHER)
 
     private fun has(u: String, vararg words: String) = words.any { u.contains(it) }
 
@@ -268,6 +308,8 @@ object Materials {
             }
         }
         // supports first: "TRAY HANGER" is a hanger, not a tray
+        // threaded rod before bolts: "전산볼트" also contains "볼트"
+        if (Rods.isRod(name)) return ROD
         return when {
             has(u, "ANCHOR", "ANCHER", "앙카", "앵커", "BOLT", "볼트") -> "앙카·볼트"
             has(u, "HANGER", "행거", "SUPPORT", "서포트", "달대", "BRACKET", "브라켓", "가설변대") -> "행거·서포트"

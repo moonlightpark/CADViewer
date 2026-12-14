@@ -52,6 +52,8 @@ object Advisor {
         Regex("(\\d+(?:\\.\\d+)?/\\d+(?:\\.\\d+)?)\\s*KV\\s+([A-Z-]+)\\s+(\\d+)\\s*C\\s*X\\s*(\\d+(?:\\.\\d+)?)\\s*SQ").find(u)?.let { m ->
             return "케이블 규격입니다. 정격 전압 ${m.groupValues[1]}kV, 종류 ${m.groupValues[2]}, ${m.groupValues[3]}심, 도체 단면적 ${m.groupValues[4]}mm²(sq)입니다."
         }
+        if (Rods.isRod(s))
+            return "전산볼트 표시입니다. 전체에 나사산이 난 긴 볼트로, 천장 앙카에 걸어 트레이나 찬넬을 매답니다. 도구의 '먹줄 작업'으로 자리를 잡고, 자재 목록의 '전산볼트 수량 계산'으로 정척에서 몇 개씩 자를지 볼 수 있습니다."
         if (s.contains("앙카") || s.contains("앵커") || u.contains("ANCHOR"))
             return "앙카(앵커) 작업 표시입니다. 콘크리트에 앙카볼트를 박아 행거나 서포트를 고정하는 자리입니다. '기준 위치' 도구로 기준선에서의 거리를 재서 현장에 표시하면 됩니다."
         if (s.contains("서포트") || u.contains("SUPPORT")) return "서포트(지지대) 관련 표시입니다. 트레이나 덕트를 받치는 구조물의 위치나 고정 방법을 나타냅니다."
@@ -79,6 +81,7 @@ object Advisor {
             u.contains("DUCT") || name.contains("덕트") -> (system(name)?.let { "$it " } ?: "") + "덕트"
             u.contains("HANGER") || name.contains("행거") -> "행거(매다는 지지물)"
             u.contains("SUPPORT") || name.contains("서포트") -> "서포트(지지대)"
+            Rods.isRod(name) -> "전산볼트"
             u.contains("BOLT") || name.contains("볼트") -> "볼트"
             u.contains("OPENING") || name.contains("오프닝") -> "바닥이나 벽의 개구부"
             u.contains("PNL") || u.contains("PANEL") -> "분전반과 패널"

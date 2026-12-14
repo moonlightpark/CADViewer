@@ -195,6 +195,14 @@ object Store {
         get() = sp.getFloat("pitch", 1500f); set(v) = sp.edit().putFloat("pitch", v).apply()
 
     /** last material entered for a material path, and its stock length in displayed length units */
+    /** Threaded rod sizing for one drawing, as length, count and stock length; null when not set. */
+    fun rodSpec(key: String): DoubleArray? {
+        val p = (sp.getString("rod_$key", null) ?: return null).split('|').mapNotNull { it.toDoubleOrNull() }
+        return if (p.size == 3) p.toDoubleArray() else null
+    }
+
+    fun setRodSpec(key: String, length: Double, count: Int, stock: Double) = sp.edit().putString("rod_$key", "$length|$count|$stock").apply()
+
     var matName: String
         get() = sp.getString("matName", "트레이 W600") ?: "트레이 W600"; set(v) = sp.edit().putString("matName", v).apply()
     var matStock: Float
@@ -209,7 +217,7 @@ object Store {
     /** neon yellow, green, pink, orange */
     val NEON_COLORS = intArrayOf(0xFFE6FF00.toInt(), 0xFF39FF14.toInt(), 0xFFFF2CD6.toInt(), 0xFFFF7A00.toInt())
     const val DEFAULT_HIGHLIGHT_WORDS =
-        "TRAY, 트레이, 앙카, 앵커, ANCHOR, 볼트, BOLT, SUPPORT, 서포트, HANGER, 행거, 찬넬, CHANNEL, 브라켓, BRACKET, 레이스웨이, RACEWAY, 가설변대, 달대"
+        "TRAY, 트레이, 앙카, 앵커, ANCHOR, 볼트, BOLT, SUPPORT, 서포트, HANGER, 행거, 찬넬, CHANNEL, 브라켓, BRACKET, 레이스웨이, RACEWAY, 가설변대, 달대, 전산, ROD"
 
     val ANNO_COLORS = intArrayOf(
         0xFFC8170D.toInt(), 0xFF7AC943.toInt(), 0xFFF2590C.toInt(), 0xFFFFFFFF.toInt(),
