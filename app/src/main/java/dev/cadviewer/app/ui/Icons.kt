@@ -72,6 +72,7 @@ object Icons {
         "broom" to "M19 4l-7 7|M9 10l5 5-3 5H5l-1-5z|M8 15l1 5",
         "collapse" to "M9 4v5H4|M15 4v5h5|M20 15h-5v5|M9 20v-5H4|M9 9L4 4|M15 9l5-5|M15 15l5 5|M9 15l-5 5",
         "rotate" to "M5 10a7.5 7.5 0 0 1 13-3.5|M18.5 3v3.8h-3.8|M19 14a7.5 7.5 0 0 1-13 3.5|M5.5 21v-3.8h3.8|M9.5 9.5h5v5h-5z",
+        "marker" to "M14 4l6 6-9 9H7l-2 2H3l3-3v-4z|M11 7l6 6|F:M13 20h8v2h-8z",
         "storage" to "M4 5h16v6H4z|M4 13h16v6H4z|M7 8h.01|M7 16h.01",
     )
 

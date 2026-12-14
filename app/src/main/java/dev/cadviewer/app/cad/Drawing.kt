@@ -3,13 +3,13 @@ package dev.cadviewer.app.cad
 /** Colour sentinel: "foreground" (ACI 7) — white on a dark background, black on a light one. */
 const val COLOR_FG = 0x00000007
 
-class Layer(val name: String, val color: Int, val lw: Int, val initiallyVisible: Boolean) {
+class Layer(val name: String, val color: Int, val lw: Int, val initiallyVisible: Boolean, val highlight: Boolean = false) {
     @Volatile
     var visible: Boolean = initiallyVisible
 }
 
 /** Line segments sharing layer, colour and lineweight: x1,y1,x2,y2 quadruples relative to the space origin. */
-class Batch(val layer: Int, val color: Int, val lw: Int) {
+class Batch(val layer: Int, val color: Int, val lw: Int, val hl: Boolean = false) {
     var pts = FloatArray(64)
 
     /**
@@ -61,7 +61,7 @@ class Batch(val layer: Int, val color: Int, val lw: Int) {
 }
 
 /** Filled region (SOLID or HATCH); loops are x,y pairs, combined with even-odd fill. */
-class Fill(val layer: Int, val color: Int, val loops: Array<FloatArray>, val alpha: Int) {
+class Fill(val layer: Int, val color: Int, val loops: Array<FloatArray>, val alpha: Int, val hl: Boolean = false) {
     var minX = Float.MAX_VALUE
     var minY = Float.MAX_VALUE
     var maxX = -Float.MAX_VALUE
@@ -95,13 +95,15 @@ class TextItem(
     /** 0 baseline, 1 bottom, 2 middle, 3 top */
     val vAlign: Int,
     val widthFactor: Float,
+    /** matched a highlight keyword (by its own content or the block it came from) */
+    val hl: Boolean = false,
 ) {
     val maxLen: Int = lines.maxOfOrNull { it.length } ?: 0
     val text: String get() = lines.joinToString(" ")
 }
 
 /** Circular arc kept for the arc-length and radius tools. Angles in radians, sweep is signed. */
-class ArcInfo(val layer: Int, val color: Int, val lw: Int, val cx: Double, val cy: Double, val r: Double, val a0: Double, val sweep: Double)
+class ArcInfo(val layer: Int, val color: Int, val lw: Int, val cx: Double, val cy: Double, val r: Double, val a0: Double, val sweep: Double, val hl: Boolean = false)
 
 /** Paper-space viewport showing model space. Paper coords are relative to the paper space origin. */
 class ViewportRef(
@@ -143,14 +145,14 @@ class Space(val name: String) {
     fun rx(x: Double): Float = (x - ox).toFloat()
     fun ry(y: Double): Float = (y - oy).toFloat()
 
-    fun batch(layer: Int, color: Int, lw: Int): Batch {
-        val key = (layer.toLong() shl 40) or ((color.toLong() and 0xFFFFFFFFL) shl 8) or (lw.coerceIn(0, 255).toLong())
+    fun batch(layer: Int, color: Int, lw: Int, hl: Boolean = false): Batch {
+        val key = (layer.toLong() shl 40) or ((color.toLong() and 0xFFFFFFFFL) shl 8) or (lw.coerceIn(0, 255).toLong()) or (if (hl) 1L shl 62 else 0L)
         if (key == lastKey && lastBatch!!.n < BATCH_FLOATS) return lastBatch!!
         var b = batchMap[key]
         // A full batch is closed and a fresh one started. Capping the size keeps array growth cheap:
         // a single multi-million-segment array would need a copy as large as itself every time it grew.
         if (b == null || b.n >= BATCH_FLOATS) {
-            b = Batch(layer, color, lw)
+            b = Batch(layer, color, lw, hl)
             if (!exact) b.lo = null
             batchMap[key] = b
             batches.add(b)
@@ -162,7 +164,7 @@ class Space(val name: String) {
     fun seg(b: Batch, x1: Double, y1: Double, x2: Double, y2: Double) {
         if (!(x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite())) return
         origin(x1, y1)
-        val t = if (b.n >= BATCH_FLOATS) batch(b.layer, b.color, b.lw) else b
+        val t = if (b.n >= BATCH_FLOATS) batch(b.layer, b.color, b.lw, b.hl) else b
         t.addExact(x1 - ox, y1 - oy, x2 - ox, y2 - oy)
         segmentCount++
         if (exact && segmentCount > EXACT_LIMIT) {
@@ -209,6 +211,10 @@ class Drawing {
     var insUnits = 0
     var version = ""
     var entityCount = 0
+    /** how many layers, block definitions and texts matched a highlight keyword */
+    var hlLayers = 0
+    var hlBlocks = 0
+    var hlTexts = 0
     val model: Space get() = spaces[0]
 }
 

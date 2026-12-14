@@ -35,7 +35,7 @@ class DxfParser private constructor() {
         var loops: ArrayList<DoubleArray>? = null
     }
 
-    private class Block(val name: String, val bx: Double, val by: Double) {
+    private class Block(val name: String, val bx: Double, val by: Double, val hl: Boolean) {
         val ents = ArrayList<Ent>()
     }
 
@@ -62,6 +62,15 @@ class DxfParser private constructor() {
     private var modelCount = 0
     private var cancel: () -> Boolean = { false }
     private var pairs = 0
+    private var keywords: List<String> = emptyList()
+
+    /** True when [s] contains one of the highlight keywords, ignoring case. */
+    private fun matches(s: String): Boolean {
+        if (keywords.isEmpty() || s.isEmpty()) return false
+        val u = s.uppercase()
+        for (k in keywords) if (u.contains(k)) return true
+        return false
+    }
     private val paperEnts = ArrayList<Ent>()
     private val blockRecordByHandle = HashMap<String, String>()
     private val layoutByBlock = HashMap<String, Pair<String, Int>>()
@@ -195,7 +204,7 @@ class DxfParser private constructor() {
     }
 
     private fun defineLayer(name: String, color: Int, lw: Int, visible: Boolean) {
-        val layer = Layer(name, color, lw, visible)
+        val layer = Layer(name, color, lw, visible, matches(name))
         val idx = layerIndex[name]
         if (idx != null) drawing.layers[idx] = layer
         else {
@@ -207,7 +216,7 @@ class DxfParser private constructor() {
     private fun layerIdx(name: String?): Int {
         val n = name ?: "0"
         layerIndex[n]?.let { return it }
-        drawing.layers.add(Layer(n, COLOR_FG, -3, true))
+        drawing.layers.add(Layer(n, COLOR_FG, -3, true, matches(n)))
         layerIndex[n] = drawing.layers.size - 1
         return drawing.layers.size - 1
     }
@@ -222,7 +231,8 @@ class DxfParser private constructor() {
                 "BLOCK" -> {
                     readGroups()
                     val name = gs(2) ?: ""
-                    cur = Block(name, gd(10), gd(20))
+                    cur = Block(name, gd(10), gd(20), !name.startsWith("*") && matches(name))
+                    if (cur.hl) drawing.hlBlocks++
                     blocks[name.uppercase()] = cur
                 }
                 "ENDBLK" -> {
@@ -587,6 +597,7 @@ class DxfParser private constructor() {
         drawing.spaces.add(model)
         if (modelCount == 0) blocks["*MODEL_SPACE"]?.ents?.let { for (e in it) emit(e, identity, model, -1, UNSET, 0, 0) }
         model.finish()
+        drawing.hlLayers = drawing.layers.count { it.highlight }
 
         // paper spaces: block name -> entities
         val papers = LinkedHashMap<String, ArrayList<Ent>>()
@@ -614,7 +625,7 @@ class DxfParser private constructor() {
         return drawing
     }
 
-    private fun emit(e: Ent, xf: Xf, sp: Space, ctxLayer: Int, ctxColor: Int, ctxLw: Int, depth: Int) {
+    private fun emit(e: Ent, xf: Xf, sp: Space, ctxLayer: Int, ctxColor: Int, ctxLw: Int, depth: Int, hl: Boolean = false) {
         if (e.i2 == INVISIBLE) return
         val lay = if (ctxLayer >= 0 && e.layer == 0) ctxLayer else e.layer
         val layer = drawing.layers[lay]
@@ -631,17 +642,17 @@ class DxfParser private constructor() {
         }
         val d = e.d
         when (e.type) {
-            T_LINE -> sp.seg(sp.batch(lay, color, lw), xf.x(d[0], d[1]), xf.y(d[0], d[1]), xf.x(d[2], d[3]), xf.y(d[2], d[3]))
-            T_CIRCLE -> arc(sp, xf, lay, color, lw, d[0], d[1], d[2], 0.0, 2 * PI)
+            T_LINE -> sp.seg(sp.batch(lay, color, lw, hl), xf.x(d[0], d[1]), xf.y(d[0], d[1]), xf.x(d[2], d[3]), xf.y(d[2], d[3]))
+            T_CIRCLE -> arc(sp, xf, lay, color, lw, d[0], d[1], d[2], 0.0, 2 * PI, hl)
             T_ARC -> {
                 val a0 = Math.toRadians(d[3])
                 var a1 = Math.toRadians(d[4])
                 while (a1 <= a0) a1 += 2 * PI
                 while (a1 - a0 > 2 * PI) a1 -= 2 * PI
-                arc(sp, xf, lay, color, lw, d[0], d[1], d[2], a0, a1 - a0)
+                arc(sp, xf, lay, color, lw, d[0], d[1], d[2], a0, a1 - a0, hl)
             }
             T_ELLIPSE -> {
-                val b = sp.batch(lay, color, lw)
+                val b = sp.batch(lay, color, lw, hl)
                 val t0 = d[5]
                 var t1 = d[6]
                 while (t1 <= t0) t1 += 2 * PI
@@ -664,7 +675,7 @@ class DxfParser private constructor() {
             T_POLY -> {
                 val n = d.size / 3
                 if (n < 2) return
-                val b = sp.batch(lay, color, lw)
+                val b = sp.batch(lay, color, lw, hl)
                 val last = if (e.i1 == 1) n else n - 1
                 for (i in 0 until last) {
                     val j = (i + 1) % n
@@ -682,7 +693,7 @@ class DxfParser private constructor() {
                         val cx = (x1 + x2) / 2 - dy * k
                         val cy = (y1 + y2) / 2 + dx * k
                         val r = hypot(x1 - cx, y1 - cy)
-                        arc(sp, xf, lay, color, lw, cx, cy, r, atan2(y1 - cy, x1 - cx), 4 * atan(bulge))
+                        arc(sp, xf, lay, color, lw, cx, cy, r, atan2(y1 - cy, x1 - cx), 4 * atan(bulge), hl)
                     }
                 }
             }
@@ -703,7 +714,7 @@ class DxfParser private constructor() {
                         }
                     }
                 }
-                val f = Fill(lay, color, arr, if (solid) 255 else 56)
+                val f = Fill(lay, color, arr, if (solid) 255 else 56, hl)
                 if (f.minX <= f.maxX && f.minX.isFinite() && f.maxX.isFinite() && f.minY.isFinite() && f.maxY.isFinite()) {
                     sp.fills.add(f)
                     sp.grow(f.minX, f.minY); sp.grow(f.maxX, f.maxY)
@@ -729,7 +740,9 @@ class DxfParser private constructor() {
                     vAlign = when (a / 3) { 0 -> 3; 1 -> 2; else -> 1 }
                 }
                 val wf = (d[4] * (if (xf.sy > 0) xf.sx / xf.sy else 1.0)).toFloat()
-                val t = TextItem(lay, color, sp.rx(wx), sp.ry(wy), h.toFloat(), (d[3] + xf.rotDeg).toFloat(), lines, hAlign, vAlign, if (wf > 0f && wf.isFinite()) wf else 1f)
+                val textHl = hl || lines.any { matches(it) }
+                if (textHl) drawing.hlTexts++
+                val t = TextItem(lay, color, sp.rx(wx), sp.ry(wy), h.toFloat(), (d[3] + xf.rotDeg).toFloat(), lines, hAlign, vAlign, if (wf > 0f && wf.isFinite()) wf else 1f, textHl)
                 sp.texts.add(t)
                 sp.grow(t.x, t.y)
             }
@@ -755,20 +768,20 @@ class DxfParser private constructor() {
                             d[1] + s * ox + c * oy - (b * blk.bx + dd * blk.by),
                         )
                         val m = xf.mul(local)
-                        for (child in blk.ents) emit(child, m, sp, lay, color, lw, depth + 1)
+                        for (child in blk.ents) emit(child, m, sp, lay, color, lw, depth + 1, hl || blk.hl)
                     }
                 }
-                e.sub?.let { for (child in it) emit(child, xf, sp, lay, color, lw, depth + 1) }
+                e.sub?.let { for (child in it) emit(child, xf, sp, lay, color, lw, depth + 1, hl) }
             }
             T_DIM -> {
                 val blk = blocks[e.s] ?: return
                 if (depth > 24) return
-                for (child in blk.ents) emit(child, xf, sp, lay, color, lw, depth + 1)
+                for (child in blk.ents) emit(child, xf, sp, lay, color, lw, depth + 1, hl)
             }
             T_VIEWPORT -> {
                 if (e.i1 == 1 || depth > 0 || d[2] <= 0 || d[3] <= 0 || d[6] <= 0) return
                 if (sp === model) return
-                val b = sp.batch(lay, color, lw)
+                val b = sp.batch(lay, color, lw, hl)
                 val x0 = d[0] - d[2] / 2
                 val x1 = d[0] + d[2] / 2
                 val y0 = d[1] - d[3] / 2
@@ -779,7 +792,7 @@ class DxfParser private constructor() {
         }
     }
 
-    private fun arc(sp: Space, xf: Xf, lay: Int, color: Int, lw: Int, cx: Double, cy: Double, r: Double, a0: Double, sweep: Double) {
+    private fun arc(sp: Space, xf: Xf, lay: Int, color: Int, lw: Int, cx: Double, cy: Double, r: Double, a0: Double, sweep: Double, hl: Boolean = false) {
         if (r <= 0 || !r.isFinite() || sweep == 0.0) return
         val wcx = xf.x(cx, cy)
         val wcy = xf.y(cx, cy)
@@ -793,7 +806,7 @@ class DxfParser private constructor() {
             val ay = wcy - sp.oy
             val w0 = atan2(sy0 - wcy, sx0 - wcx)
             val ws = if (xf.det < 0) -sweep else sweep
-            sp.arcs.add(ArcInfo(lay, color, lw, ax, ay, wr, w0, ws))
+            sp.arcs.add(ArcInfo(lay, color, lw, ax, ay, wr, w0, ws, hl))
             fun g(x: Double, y: Double) = sp.grow(x.toFloat(), y.toFloat())
             if (abs(sweep) >= 2 * PI - 1e-9) {
                 g(ax - wr, ay - wr); g(ax + wr, ay + wr)
@@ -810,7 +823,7 @@ class DxfParser private constructor() {
             }
             return
         }
-        val b = sp.batch(lay, color, lw)
+        val b = sp.batch(lay, color, lw, hl)
         val n = max(4, ceil(abs(sweep) / (2 * PI) * 72).toInt())
         var px = 0.0
         var py = 0.0
@@ -843,10 +856,11 @@ class DxfParser private constructor() {
         private const val T_VIEWPORT = 11
 
         /** [cancel] is polled while reading; returning true aborts the parse with a [DxfException]. */
-        fun parse(file: File, cancel: () -> Boolean = { false }): Drawing {
+        fun parse(file: File, highlight: List<String> = emptyList(), cancel: () -> Boolean = { false }): Drawing {
             val cs = detectCharset(file)
             val p = DxfParser()
             p.cancel = cancel
+            p.keywords = highlight.map { it.trim().uppercase() }.filter { it.isNotEmpty() }
             file.inputStream().use { ins ->
                 p.br = BufferedReader(InputStreamReader(ins, cs), 1 shl 16)
                 p.parseAll()

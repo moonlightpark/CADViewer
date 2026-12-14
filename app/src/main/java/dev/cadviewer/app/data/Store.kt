@@ -43,6 +43,12 @@ object Store {
         persist()
     }
 
+    /** Takes a file off the recent list only; the file on disk is untouched. */
+    fun removeRecent(path: String) {
+        recents.removeAll { it.first == path }
+        persist()
+    }
+
     fun toggleFavorite(path: String) {
         if (!favorites.remove(path)) favorites.add(path)
         persist()
@@ -90,7 +96,7 @@ object Store {
     fun resetSettings() {
         val e = sp.edit()
         for (k in listOf("annoColor", "bgWhite", "fontMode", "mono", "lineweights", "drawUnit", "lenUnit", "lenPrec",
-            "areaUnit", "areaPrec", "coordUnit", "coordPrec", "measureScale")) e.remove(k)
+            "areaUnit", "areaPrec", "coordUnit", "coordPrec", "measureScale", "highlightOn", "highlightColor", "highlightWords")) e.remove(k)
         e.apply()
     }
 
@@ -169,9 +175,25 @@ object Store {
         get() = int("coordUnit", 0); set(v) = put("coordUnit", v)
     var coordPrec: Int
         get() = int("coordPrec", 3); set(v) = put("coordPrec", v)
+    /** fluorescent highlighting of tray-installation content: on by default */
+    var highlightOn: Boolean
+        get() = int("highlightOn", 1) == 1; set(v) = put("highlightOn", if (v) 1 else 0)
+    var highlightColor: Int
+        get() = int("highlightColor", NEON_COLORS[0]); set(v) = put("highlightColor", v)
+    /** comma-separated words; a layer name, block name or text containing one is highlighted */
+    var highlightWords: String
+        get() = sp.getString("highlightWords", DEFAULT_HIGHLIGHT_WORDS) ?: DEFAULT_HIGHLIGHT_WORDS
+        set(v) = sp.edit().putString("highlightWords", v).apply()
+    val highlightList: List<String> get() = highlightWords.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
     /** drawing is 1:N — measured lengths are multiplied by N */
     var measureScale: Float
         get() = sp.getFloat("measureScale", 1f); set(v) = sp.edit().putFloat("measureScale", v).apply()
+
+    /** neon yellow, green, pink, orange */
+    val NEON_COLORS = intArrayOf(0xFFE6FF00.toInt(), 0xFF39FF14.toInt(), 0xFFFF2CD6.toInt(), 0xFFFF7A00.toInt())
+    const val DEFAULT_HIGHLIGHT_WORDS =
+        "TRAY, 트레이, 앙카, 앵커, ANCHOR, 볼트, BOLT, SUPPORT, 서포트, HANGER, 행거, 찬넬, CHANNEL, 브라켓, BRACKET, 레이스웨이, RACEWAY, 가설변대, 달대"
 
     val ANNO_COLORS = intArrayOf(
         0xFFC8170D.toInt(), 0xFF7AC943.toInt(), 0xFFF2590C.toInt(), 0xFFFFFFFF.toInt(),

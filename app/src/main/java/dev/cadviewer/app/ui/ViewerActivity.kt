@@ -50,6 +50,7 @@ class ViewerActivity : Activity(), CadView.Listener {
     private lateinit var stripButtons: LinearLayout
     private lateinit var loading: LinearLayout
     private lateinit var lwButton: View
+    private lateinit var hlButton: View
     private lateinit var topBar: View
     private lateinit var subBar: View
     private lateinit var bottomBar: View
@@ -99,13 +100,18 @@ class ViewerActivity : Activity(), CadView.Listener {
         sub.addView(lwButton)
         sub.addView(icon("contrast", 0xFFB8BCC0.toInt(), 46, 9) { cycleBackground() })
         sub.addView(icon("rotate", 0xFFB8BCC0.toInt(), 46, 9) { toggleOrientation() })
+        hlButton = icon("marker", Store.highlightColor, 46, 9) { toggleHighlight() }
+        sub.addView(hlButton)
         sub.addView(View(this), lp(0, 1, 1f))
         sub.addView(icon("pages", 0xFF4FA3E8.toInt(), 46, 8) { switchDrawing() })
         overlay.addView(sub, lp(MATCH, dp(48)))
 
         strip = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xF01E2A38.toInt()); pad(12, 0, 4, 0); visibility = View.GONE }
-        stripText = label("", 13.5f, white)
-        strip.addView(stripText, lp(0, WRAP, 1f))
+        stripText = label("", 13.5f, white).apply {
+            maxLines = 2
+            setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        strip.addView(stripText, lp(0, dp(40), 1f))
         stripButtons = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         strip.addView(stripButtons)
         overlay.addView(strip, lp(MATCH, dp(46)))
@@ -229,6 +235,45 @@ class ViewerActivity : Activity(), CadView.Listener {
         return if (available > 0) minOf(dp(preferredDp), available) else dp(preferredDp)
     }
 
+    private fun updateHl() {
+        (hlButton as android.widget.ImageView).setImageDrawable(Icons.get("marker", if (Store.highlightOn) Store.highlightColor else 0xFF70757A.toInt()))
+    }
+
+    /**
+     * Fluorescent highlighting of tray-installation content. Which items match is decided while the
+     * drawing is read, so switching it on for a drawing opened with it off reads the drawing again.
+     */
+    private fun toggleHighlight() {
+        val on = !Store.highlightOn
+        Store.highlightOn = on
+        updateHl()
+        val d = drawing
+        if (on && d != null && d.hlLayers + d.hlBlocks + d.hlTexts == 0) reload()
+        else {
+            cad.applySettings()
+            toast(if (on) "형광 강조 켬" else "형광 강조 끔")
+        }
+        if (openPanel == "settings") showSettings(0)
+    }
+
+    private fun reload() {
+        if (drawing == null) return
+        closePanel(); cad.cancelTool()
+        loading.visibility = View.VISIBLE
+        load()
+    }
+
+    private fun editHighlightWords() {
+        val input = EditText(this).apply { setText(Store.highlightWords); minLines = 3; gravity = Gravity.TOP }
+        AlertDialog.Builder(this).setTitle("강조 단어")
+            .setMessage("쉼표로 구분해 적습니다. 레이어 이름, 블록 이름, 도면 문자에 이 단어가 들어 있으면 형광색으로 표시합니다. 영문 대소문자는 구분하지 않습니다.")
+            .setView(FrameLayout(this).apply { pad(20, 0, 20, 0); addView(input) })
+            .setNegativeButton("취소", null)
+            .setNeutralButton("기본값") { _, _ -> Store.highlightWords = Store.DEFAULT_HIGHLIGHT_WORDS; reload() }
+            .setPositiveButton("저장") { _, _ -> Store.highlightWords = input.text.toString(); reload() }
+            .show()
+    }
+
     /** One tap switches the canvas background: black, white, grey. */
     private fun cycleBackground() {
         val next = (Store.bgMode + 1) % 3
@@ -264,17 +309,20 @@ class ViewerActivity : Activity(), CadView.Listener {
                     }
                     src = out
                 }
-                val d = DxfParser.parse(src) { isDestroyed }
+                val d = DxfParser.parse(src, if (Store.highlightOn) Store.highlightList else emptyList()) { isDestroyed }
                 if (src != file) src.setLastModified(System.currentTimeMillis())
                 val annos = Anno.load(Store.annoFile(this, file.absolutePath))
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     drawing = d
-                    cad.annos.addAll(annos)
+                    cad.annos.clear(); cad.annos.addAll(annos)
                     cad.setDrawing(d)
                     loading.visibility = View.GONE
                     Store.addRecent(file.absolutePath)
                     if (d.model.isEmpty && d.spaces.all { it.isEmpty }) toast("표시할 객체가 없습니다")
+                    else if (Store.highlightOn && d.hlLayers + d.hlBlocks + d.hlTexts > 0)
+                        toast("형광 강조: 레이어 ${d.hlLayers}개, 블록 ${d.hlBlocks}종, 문자 ${d.hlTexts}개")
+                    updateHl()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -573,6 +621,21 @@ class ViewerActivity : Activity(), CadView.Listener {
             box.addView(radios(listOf("검정색", "흰색", "회색"), Store.bgMode) { Store.bgMode = it }.apply { pad(10, 6, 0, 0) })
             section("도면 색상")
             box.addView(radios(listOf("원본 색상", "검정색/흰색"), if (Store.mono) 1 else 0) { Store.mono = it == 1 }.apply { pad(10, 6, 0, 0) })
+            section("형광 강조 (트레이 설치 관련)")
+            box.addView(radios(listOf("켜기", "끄기"), if (Store.highlightOn) 0 else 1) { if ((it == 0) != Store.highlightOn) toggleHighlight() }.apply { pad(10, 6, 0, 0) })
+            val neon = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; pad(6, 4, 0, 4) }
+            for (c in Store.NEON_COLORS) {
+                val sel = c == Store.highlightColor
+                val cell = FrameLayout(this)
+                cell.addView(View(this).apply { background = rounded(c, dp(17f), if (sel) white else 0, if (sel) dp(3) else 0) },
+                    FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+                cell.setOnClickListener { Store.highlightColor = c; cad.applySettings(); updateHl(); showSettings(0) }
+                neon.addView(cell, lp(dp(54), dp(46)))
+            }
+            neon.addView(label("강조 단어 편집", 15f, white).apply {
+                pad(12, 7, 12, 7); background = rounded(0xFF3A3B3D.toInt(), dp(3f)); setOnClickListener { editHighlightWords() }
+            }, lp(WRAP, WRAP).apply { marginStart = dp(8) })
+            box.addView(neon)
             section("글꼴")
             box.addView(radios(listOf("Noto Sans KR", "기기 글꼴"), Store.fontMode) { Store.fontMode = it }.apply { pad(10, 6, 0, 0) })
         } else {

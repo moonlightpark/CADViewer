@@ -83,6 +83,8 @@ class CadView(context: Context) : View(context) {
     private var fg = Color.WHITE
     private var bg = Color.BLACK
     private var typeface: Typeface = Typeface.SANS_SERIF
+    private var hlOn = true
+    private var hlColor = 0xFFE6FF00.toInt()
 
     private val ui = Renderer()
     private val bgRenderer = Renderer()
@@ -115,6 +117,7 @@ class CadView(context: Context) : View(context) {
         bg = BACKGROUNDS[mode]
         fg = if (bgWhite) Color.BLACK else Color.WHITE
         typeface = Fonts.current()
+        hlOn = Store.highlightOn; hlColor = Store.highlightColor
         labelPaint.typeface = Typeface.create(typeface, Typeface.BOLD)
         redraw()
     }
@@ -337,9 +340,19 @@ class CadView(context: Context) : View(context) {
             bn += 4
         }
 
-        private fun stroke(color: Int, lw: Int) {
-            line.color = mapColor(color)
-            line.strokeWidth = if (lineweights && lw > 25) max(hair, lw / 100f * mmPx * 0.5f) else hair
+        private fun stroke(color: Int, lw: Int, neon: Boolean = false) {
+            val w = if (lineweights && lw > 25) max(hair, lw / 100f * mmPx * 0.5f) else hair
+            line.alpha = 255
+            if (neon) {
+                line.color = hlColor; line.strokeWidth = max(w, hair * 1.9f)
+            } else {
+                line.color = mapColor(color); line.strokeWidth = w
+            }
+        }
+
+        /** Highlighter-pen band drawn under an item on a white background, where a neon line alone would vanish. */
+        private fun marker() {
+            line.color = hlColor; line.alpha = 190; line.strokeWidth = hair * 6f
         }
 
         fun draw(c: Canvas, sp: Space, cx: Double, cy: Double, s: Double, px: Float, py: Float, l: Float, t: Float, r: Float, b: Float, depth: Int) {
@@ -365,28 +378,31 @@ class CadView(context: Context) : View(context) {
                     }
                     path.close()
                 }
-                fill.color = mapColor(f.color)
-                fill.alpha = f.alpha
+                val fh = hlOn && (f.hl || layers[f.layer].highlight)
+                fill.color = if (fh) hlColor else mapColor(f.color)
+                fill.alpha = if (fh) max(f.alpha, 110) else f.alpha
                 c.drawPath(path, fill)
             }
 
             for (bt in sp.batches) {
                 if (!layers[bt.layer].visible) continue
                 if (bt.maxX < wl || bt.minX > wr || bt.maxY < wb || bt.minY > wt) continue
-                stroke(bt.color, bt.lw)
+                val h = hlOn && (bt.hl || layers[bt.layer].highlight)
                 val p = bt.pts
                 val n = bt.n
-                var i = 0
-                while (i < n) {
-                    seg(c, ((p[i] - cx) * s).toFloat() + px, py - ((p[i + 1] - cy) * s).toFloat(),
-                        ((p[i + 2] - cx) * s).toFloat() + px, py - ((p[i + 3] - cy) * s).toFloat(), l, t, r, b)
-                    i += 4
+                // on white the highlighted lines are drawn twice: a neon band first, then the line itself
+                for (pass in (if (h && bgWhite) 0 else 1)..1) {
+                    if (pass == 0) marker() else stroke(bt.color, bt.lw, h && !bgWhite)
+                    var i = 0
+                    while (i < n) {
+                        seg(c, ((p[i] - cx) * s).toFloat() + px, py - ((p[i + 1] - cy) * s).toFloat(),
+                            ((p[i + 2] - cx) * s).toFloat() + px, py - ((p[i + 3] - cy) * s).toFloat(), l, t, r, b)
+                        i += 4
+                    }
+                    flush(c)
                 }
-                flush(c)
             }
 
-            var lastColor = 1
-            var lastLw = -1
             for (a in sp.arcs) {
                 if (!layers[a.layer].visible) continue
                 val rp = a.r * s
@@ -394,29 +410,32 @@ class CadView(context: Context) : View(context) {
                 val scx = ((a.cx - cx) * s).toFloat() + px
                 val scy = py - ((a.cy - cy) * s).toFloat()
                 if (scx + rp < l || scx - rp > r || scy + rp < t || scy - rp > b) continue
-                if (a.color != lastColor || a.lw != lastLw) {
-                    flush(c); stroke(a.color, a.lw); lastColor = a.color; lastLw = a.lw
-                }
-                val sweep = a.sweep.toDouble()
+                val h = hlOn && (a.hl || layers[a.layer].highlight)
+                val sweep = a.sweep
                 val n = min(4096, max(if (abs(sweep) > 6.2) 8 else 2, ceil(abs(sweep) * sqrt(rp / 2.0)).toInt()))
                 val step = sweep / n
                 val cs = cos(step)
                 val sn = sin(step)
-                var dx = rp * cos(a.a0.toDouble())
-                var dy = rp * sin(a.a0.toDouble())
-                var x0 = scx + dx.toFloat()
-                var y0 = scy - dy.toFloat()
-                for (k in 0 until n) {
-                    val ndx = dx * cs - dy * sn
-                    dy = dx * sn + dy * cs
-                    dx = ndx
-                    val x1 = scx + dx.toFloat()
-                    val y1 = scy - dy.toFloat()
-                    seg(c, x0, y0, x1, y1, l, t, r, b)
-                    x0 = x1; y0 = y1
+                for (pass in (if (h && bgWhite) 0 else 1)..1) {
+                    flush(c)
+                    if (pass == 0) marker() else stroke(a.color, a.lw, h && !bgWhite)
+                    var dx = rp * cos(a.a0)
+                    var dy = rp * sin(a.a0)
+                    var x0 = scx + dx.toFloat()
+                    var y0 = scy - dy.toFloat()
+                    for (k in 0 until n) {
+                        val ndx = dx * cs - dy * sn
+                        dy = dx * sn + dy * cs
+                        dx = ndx
+                        val x1 = scx + dx.toFloat()
+                        val y1 = scy - dy.toFloat()
+                        seg(c, x0, y0, x1, y1, l, t, r, b)
+                        x0 = x1; y0 = y1
+                    }
+                    flush(c)
                 }
             }
-            flush(c)
+            line.alpha = 255
 
             for (tx in sp.texts) {
                 if (!layers[tx.layer].visible) continue
@@ -426,7 +445,8 @@ class CadView(context: Context) : View(context) {
                 val ay = py - ((tx.y - cy) * s).toFloat()
                 val reach = ph * (tx.maxLen * max(1f, tx.widthFactor) + tx.lines.size * 1.8f + 1f)
                 if (ax + reach < l || ax - reach > r || ay + reach < t || ay - reach > b) continue
-                val color = mapColor(tx.color)
+                val th = hlOn && (tx.hl || layers[tx.layer].highlight)
+                val color = if (th && !bgWhite) hlColor else mapColor(tx.color)
                 if (ph < 4f) {
                     // too small to read: draw a stand-in stroke along the baseline
                     val len = ph * tx.maxLen * 0.62f * tx.widthFactor
@@ -452,12 +472,18 @@ class CadView(context: Context) : View(context) {
                 for (k in tx.lines.indices) {
                     val str = tx.lines[k]
                     if (str.isEmpty()) continue
-                    val w = if (tx.hAlign == 0) 0f else text.measureText(str)
+                    val w = if (tx.hAlign == 0 && !(th && bgWhite)) 0f else text.measureText(str)
                     val base = when (tx.vAlign) {
                         3 -> ph + k * lh
                         2 -> ph + k * lh - total / 2
                         1 -> ph + k * lh - total
                         else -> k * lh
+                    }
+                    if (th && bgWhite) {
+                        // highlighter band behind the text
+                        fill.color = hlColor; fill.alpha = 200
+                        val x0 = -w * tx.hAlign / 2f
+                        c.drawRect(x0 - ph * 0.15f, base - ph * 1.15f, x0 + w + ph * 0.15f, base + ph * 0.3f, fill)
                     }
                     c.drawText(str, -w * tx.hAlign / 2f, base, text)
                 }

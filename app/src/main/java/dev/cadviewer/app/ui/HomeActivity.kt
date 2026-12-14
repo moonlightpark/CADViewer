@@ -30,6 +30,7 @@ import java.util.zip.ZipInputStream
 
 class HomeActivity : Activity() {
     private val exts = setOf("dwg", "dxf", "pdf", "zip")
+    private val MY_FILES = "com.sec.android.app.myfiles"
     private var tab = 1
     private var page = 0
     private lateinit var root: File
@@ -117,6 +118,8 @@ class HomeActivity : Activity() {
 
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, pos, _ -> open(items[pos]) }
+        // long-press opens the same menu as the … button, anchored to the row
+        listView.setOnItemLongClickListener { _, view, pos, _ -> fileMenu(view, items[pos]); true }
         handleIntent(intent)
     }
 
@@ -211,7 +214,7 @@ class HomeActivity : Activity() {
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; pad(10, 8, 4, 8) }
             col.addView(label(f.name, 18f, Color.WHITE).marquee())
             val meta = LinearLayout(ctx).apply { pad(0, 10, 0, 0) }
-            meta.addView(label(dateFmt.format(Date(f.lastModified())), 13.5f, Color.WHITE), lp(0, WRAP, 1f))
+            meta.addView(label(dateFmt.format(Date(f.lastModified())), 13.5f, Color.WHITE).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, lp(0, WRAP, 1f))
             if (!f.isDirectory) meta.addView(label(Fmt.size(f.length()), 13.5f, Color.WHITE))
             col.addView(meta)
             row.addView(col, lp(0, WRAP, 1f))
@@ -304,9 +307,23 @@ class HomeActivity : Activity() {
         }.start()
     }
 
+    /**
+     * Opens a file chooser. On Samsung phones this is the "My Files" app, the file manager people already
+     * use there; elsewhere it is the system document picker, started at the top of internal storage.
+     */
     private fun pickFile() {
         try {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7)
+            startActivityForResult(
+                Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").setPackage(MY_FILES), 7)
+            return
+        } catch (_: Exception) {
+            // My Files is not installed (or refused the request): fall through to the system picker
+        }
+        try {
+            val root = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:")
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, root), 7)
         } catch (e: Exception) {
             toast("파일 선택기를 열 수 없습니다")
         }
@@ -322,21 +339,23 @@ class HomeActivity : Activity() {
     private fun fileMenu(anchor: View, f: File) {
         val m = PopupMenu(this, anchor)
         val fav = f.absolutePath in Store.favorites
+        // list-only removal comes first and says plainly that the file itself stays
+        if (tab == 0) m.menu.add(0, 4, 0, "목록에서 지우기 (파일은 그대로)")
+        if (tab == 1) m.menu.add(0, 1, 0, "즐겨찾기에서 지우기 (파일은 그대로)")
         if (!f.isDirectory) {
-            m.menu.add(0, 1, 0, if (fav) "즐겨찾기 해제" else "즐겨찾기 추가")
+            if (tab != 1) m.menu.add(0, 1, 0, if (fav) "즐겨찾기 해제" else "즐겨찾기 추가")
             m.menu.add(0, 2, 0, "공유")
         }
         m.menu.add(0, 3, 0, "이름 바꾸기")
-        if (tab == 0) m.menu.add(0, 4, 0, "최근 목록에서 제거")
-        m.menu.add(0, 5, 0, "삭제")
+        m.menu.add(0, 5, 0, "파일 삭제")
         m.menu.add(0, 6, 0, "정보")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> { Store.toggleFavorite(f.absolutePath); refresh() }
                 2 -> shareFile(f)
                 3 -> rename(f)
-                4 -> { Store.recents.removeAll { r -> r.first == f.absolutePath }; Store.toggleFavorite(""); Store.toggleFavorite(""); refresh() }
-                5 -> AlertDialog.Builder(this).setMessage("'${f.name}'을(를) 삭제할까요?")
+                4 -> { Store.removeRecent(f.absolutePath); toast("목록에서 지웠습니다. 파일은 그대로 있습니다"); refresh() }
+                5 -> AlertDialog.Builder(this).setTitle("파일 삭제").setMessage("'${f.name}' 파일을 기기에서 삭제할까요? 되돌릴 수 없습니다.")
                     .setPositiveButton("삭제") { _, _ ->
                         if (f.deleteRecursively()) Store.forget(f.absolutePath) else toast("삭제하지 못했습니다")
                         refresh()
