@@ -1,0 +1,1121 @@
+package dev.cadviewer.app.view
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import dev.cadviewer.app.cad.ArcInfo
+import dev.cadviewer.app.cad.COLOR_FG
+import dev.cadviewer.app.cad.Drawing
+import dev.cadviewer.app.cad.Space
+import dev.cadviewer.app.cad.TextItem
+import dev.cadviewer.app.data.Anno
+import dev.cadviewer.app.data.Fmt
+import dev.cadviewer.app.data.Store
+import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Pan/zoom drawing canvas with snapping, measurement and markup tools. */
+class CadView(context: Context) : View(context) {
+
+    interface Listener {
+        fun onToolChanged()
+        fun onAskText(title: String, callback: (String) -> Unit)
+        fun onMessage(msg: String)
+        fun onSelection(anno: Anno?)
+        fun onLayersChanged()
+        fun onAnnosChanged()
+    }
+
+    var listener: Listener? = null
+    var drawing: Drawing? = null
+        private set
+    var spaceIndex = 0
+        private set
+    val space: Space? get() = drawing?.spaces?.getOrNull(spaceIndex)
+
+    /** View centre in space-relative world units, and pixels per world unit. */
+    private var cx = 0.0
+    private var cy = 0.0
+    private var scale = 1.0
+
+    val annos = ArrayList<Anno>()
+    var tool: String? = null
+        private set
+    private val pending = ArrayList<Double>()
+    private val sketch = ArrayList<Double>()
+    var selected: Anno? = null
+        private set
+    private var highlight: TextItem? = null
+    private var snapX = Float.NaN
+    private var snapY = Float.NaN
+
+    private val density = resources.displayMetrics.density
+    private val mmPx = resources.displayMetrics.xdpi / 25.4f
+    private var bgWhite = false
+    private var mono = false
+    private var lineweights = false
+    private var fg = Color.WHITE
+    private var bg = Color.BLACK
+
+    private val ui = Renderer()
+    private val bgRenderer = Renderer()
+    private val worker = Executors.newSingleThreadExecutor()
+    private var cache: Bitmap? = null
+    private var cacheCx = 0.0
+    private var cacheCy = 0.0
+    private var cacheScale = 1.0
+    private var cacheGen = -1
+    private var gen = 0
+    private var rendering = false
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    private val annoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val annoFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13.5f * density; typeface = Typeface.DEFAULT_BOLD }
+    private val labelBg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tmpPath = Path()
+    private val tmpRect = RectF()
+
+    init {
+        applySettings()
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    fun applySettings() {
+        bgWhite = Store.bgWhite; mono = Store.mono; lineweights = Store.lineweights
+        bg = if (bgWhite) Color.WHITE else Color.BLACK
+        fg = if (bgWhite) Color.BLACK else Color.WHITE
+        redraw()
+    }
+
+    fun setDrawing(d: Drawing) {
+        drawing = d
+        spaceIndex = 0
+        post { zoomExtents() }
+    }
+
+    fun setSpace(index: Int) {
+        spaceIndex = index
+        cancelTool()
+        highlight = null
+        zoomExtents()
+    }
+
+    fun redraw() {
+        gen++
+        invalidate()
+    }
+
+    fun zoomExtents() {
+        val sp = space ?: return
+        if (width == 0 || height == 0) return
+        if (sp.isEmpty) {
+            cx = 0.0; cy = 0.0; scale = 1.0
+        } else {
+            val w = max((sp.maxX - sp.minX).toDouble(), 1e-9)
+            val h = max((sp.maxY - sp.minY).toDouble(), 1e-9)
+            scale = min(width / w, height / h) * 0.92
+            cx = (sp.minX + sp.maxX) / 2.0
+            cy = (sp.minY + sp.maxY) / 2.0
+        }
+        redraw()
+    }
+
+    fun zoomToText(t: TextItem) {
+        highlight = t
+        scale = (22 * density / max(t.h, 1e-6f)).toDouble().coerceAtMost(scale * 1e4)
+        cx = t.x.toDouble(); cy = t.y.toDouble()
+        redraw()
+    }
+
+    fun snapshot(): Bitmap {
+        val b = Bitmap.createBitmap(max(width, 1), max(height, 1), Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(bg)
+        space?.let { ui.draw(c, it, cx, cy, scale, width / 2f, height / 2f, 0f, 0f, width.toFloat(), height.toFloat(), 0) }
+        drawOverlays(c)
+        return b
+    }
+
+    fun startTool(name: String) {
+        tool = name
+        pending.clear(); sketch.clear()
+        select(null)
+        listener?.onToolChanged()
+        invalidate()
+    }
+
+    fun cancelTool() {
+        if (tool == null && pending.isEmpty()) return
+        tool = null
+        pending.clear(); sketch.clear()
+        snapX = Float.NaN
+        listener?.onToolChanged()
+        invalidate()
+    }
+
+    fun undoPoint() {
+        if (pending.size >= 2) {
+            pending.removeAt(pending.size - 1); pending.removeAt(pending.size - 1)
+        } else if (annos.isNotEmpty() && tool != null) {
+            val sp = space?.name
+            val idx = annos.indexOfLast { it.space == sp }
+            if (idx >= 0) {
+                annos.removeAt(idx); listener?.onAnnosChanged()
+            }
+        }
+        invalidate()
+    }
+
+    /** Completes a multi-point tool (continuous distance, area). */
+    fun finishTool() {
+        val t = tool ?: return
+        val n = pending.size / 2
+        if ((t == "chain" && n >= 2) || (t == "area" && n >= 3)) addAnno(Anno(t, pending.toDoubleArray(), "", Store.annoColor, space!!.name))
+        else if (t == "chain" || t == "area") listener?.onMessage("점을 더 지정하세요")
+        pending.clear()
+        invalidate()
+    }
+
+    val needsFinish: Boolean get() = tool == "chain" || tool == "area"
+
+    fun deleteSelected() {
+        val a = selected ?: return
+        annos.remove(a)
+        select(null)
+        listener?.onAnnosChanged()
+        invalidate()
+    }
+
+    fun clearAnnos() {
+        val sp = space?.name
+        annos.removeAll { it.space == sp }
+        select(null)
+        listener?.onAnnosChanged()
+        invalidate()
+    }
+
+    fun select(a: Anno?) {
+        if (selected === a) return
+        selected = a
+        listener?.onSelection(a)
+        invalidate()
+    }
+
+    fun toolHint(): String = when (tool) {
+        "line" -> "선: 시작점과 끝점을 탭하세요"
+        "cloud" -> "클라우드: 대각선 두 점을 탭하세요"
+        "leader" -> "지시선: 화살표 위치, 문자 위치 순으로 탭하세요"
+        "rect" -> "사각형: 대각선 두 점을 탭하세요"
+        "ellipse" -> "타원: 대각선 두 점을 탭하세요"
+        "sketch" -> "스케치: 한 손가락으로 그리세요 (두 손가락으로 이동)"
+        "text" -> "텍스트: 넣을 위치를 탭하세요"
+        "seq" -> "시퀀스: 번호를 넣을 위치를 탭하세요"
+        "dist" -> "거리: 두 점을 탭하세요"
+        "chain" -> "연속: 점을 차례로 탭한 뒤 완료를 누르세요"
+        "area" -> "영역: 꼭짓점을 차례로 탭한 뒤 완료를 누르세요"
+        "angle" -> "각도: 첫 변의 점, 꼭짓점, 둘째 변의 점 순으로 탭하세요"
+        "arclen" -> "호 길이: 호나 원을 탭하세요"
+        "radius" -> "반지름: 호나 원을 탭하세요"
+        "coord" -> "좌표: 점을 탭하세요"
+        "pickHide" -> "숨길 레이어의 객체를 탭하세요"
+        "pickKeep" -> "남길 레이어의 객체를 탭하세요"
+        else -> ""
+    }
+
+    // ------------------------------------------------------------------ coordinates
+
+    private fun sx(rel: Double): Float = ((rel - cx) * scale).toFloat() + width / 2f
+    private fun sy(rel: Double): Float = height / 2f - ((rel - cy) * scale).toFloat()
+    private fun wx(screen: Float): Double = cx + (screen - width / 2f) / scale
+    private fun wy(screen: Float): Double = cy + (height / 2f - screen) / scale
+    private fun ax(a: Anno, i: Int): Float = sx(a.pts[i * 2] - space!!.ox)
+    private fun ay(a: Anno, i: Int): Float = sy(a.pts[i * 2 + 1] - space!!.oy)
+
+    private fun mapColor(c: Int): Int {
+        if (mono || c == COLOR_FG) return fg
+        val luma = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+        if (bgWhite && luma > 185) return Color.rgb(Color.red(c) * 5 / 10, Color.green(c) * 5 / 10, Color.blue(c) * 5 / 10)
+        if (!bgWhite && luma < 45) return 0xFF707070.toInt()
+        return c
+    }
+
+    // ------------------------------------------------------------------ rendering
+
+    private inner class Renderer {
+        private val buf = FloatArray(8192)
+        private var bn = 0
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SANS_SERIF }
+        private val path = Path()
+        private val hair = max(1f, density * 0.45f)
+
+        private fun flush(c: Canvas) {
+            if (bn > 0) {
+                c.drawLines(buf, 0, bn, line); bn = 0
+            }
+        }
+
+        private fun seg(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float, l: Float, t: Float, r: Float, b: Float) {
+            if ((x1 < l && x2 < l) || (x1 > r && x2 > r) || (y1 < t && y2 < t) || (y1 > b && y2 > b)) return
+            var ax = x1
+            var ay = y1
+            var bx = x2
+            var by = y2
+            if (abs(ax) > LIMIT || abs(ay) > LIMIT || abs(bx) > LIMIT || abs(by) > LIMIT) {
+                // Liang–Barsky against a padded viewport keeps coordinates in a range the rasteriser handles
+                val dx = (bx - ax).toDouble()
+                val dy = (by - ay).toDouble()
+                var t0 = 0.0
+                var t1 = 1.0
+                val p = doubleArrayOf(-dx, dx, -dy, dy)
+                val q = doubleArrayOf((ax - (l - 64)).toDouble(), ((r + 64) - ax).toDouble(), (ay - (t - 64)).toDouble(), ((b + 64) - ay).toDouble())
+                for (i in 0..3) {
+                    if (p[i] == 0.0) {
+                        if (q[i] < 0) return
+                    } else {
+                        val u = q[i] / p[i]
+                        if (p[i] < 0) {
+                            if (u > t1) return
+                            if (u > t0) t0 = u
+                        } else {
+                            if (u < t0) return
+                            if (u < t1) t1 = u
+                        }
+                    }
+                }
+                val ox = ax
+                val oy = ay
+                ax = (ox + t0 * dx).toFloat(); ay = (oy + t0 * dy).toFloat()
+                bx = (ox + t1 * dx).toFloat(); by = (oy + t1 * dy).toFloat()
+            }
+            if (bn + 4 > buf.size) flush(c)
+            buf[bn] = ax; buf[bn + 1] = ay; buf[bn + 2] = bx; buf[bn + 3] = by
+            bn += 4
+        }
+
+        private fun stroke(color: Int, lw: Int) {
+            line.color = mapColor(color)
+            line.strokeWidth = if (lineweights && lw > 25) max(hair, lw / 100f * mmPx * 0.5f) else hair
+        }
+
+        fun draw(c: Canvas, sp: Space, cx: Double, cy: Double, s: Double, px: Float, py: Float, l: Float, t: Float, r: Float, b: Float, depth: Int) {
+            val layers = drawing?.layers ?: return
+            val wl = cx + (l - px) / s
+            val wr = cx + (r - px) / s
+            val wt = cy + (py - t) / s
+            val wb = cy + (py - b) / s
+
+            for (f in sp.fills) {
+                if (!layers[f.layer].visible) continue
+                if (f.maxX < wl || f.minX > wr || f.maxY < wb || f.minY > wt) continue
+                if ((f.maxX - f.minX) * s < 0.7 && (f.maxY - f.minY) * s < 0.7) continue
+                path.rewind()
+                path.fillType = Path.FillType.EVEN_ODD
+                for (loop in f.loops) {
+                    var i = 0
+                    while (i + 1 < loop.size) {
+                        val x = (((loop[i] - cx) * s).toFloat() + px).coerceIn(-LIMIT, LIMIT)
+                        val y = (py - ((loop[i + 1] - cy) * s).toFloat()).coerceIn(-LIMIT, LIMIT)
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        i += 2
+                    }
+                    path.close()
+                }
+                fill.color = mapColor(f.color)
+                fill.alpha = f.alpha
+                c.drawPath(path, fill)
+            }
+
+            for (bt in sp.batches) {
+                if (!layers[bt.layer].visible) continue
+                if (bt.maxX < wl || bt.minX > wr || bt.maxY < wb || bt.minY > wt) continue
+                stroke(bt.color, bt.lw)
+                val p = bt.pts
+                val n = bt.n
+                var i = 0
+                while (i < n) {
+                    seg(c, ((p[i] - cx) * s).toFloat() + px, py - ((p[i + 1] - cy) * s).toFloat(),
+                        ((p[i + 2] - cx) * s).toFloat() + px, py - ((p[i + 3] - cy) * s).toFloat(), l, t, r, b)
+                    i += 4
+                }
+                flush(c)
+            }
+
+            var lastColor = 1
+            var lastLw = -1
+            for (a in sp.arcs) {
+                if (!layers[a.layer].visible) continue
+                val rp = a.r * s
+                if (rp < 0.35) continue
+                val scx = ((a.cx - cx) * s).toFloat() + px
+                val scy = py - ((a.cy - cy) * s).toFloat()
+                if (scx + rp < l || scx - rp > r || scy + rp < t || scy - rp > b) continue
+                if (a.color != lastColor || a.lw != lastLw) {
+                    flush(c); stroke(a.color, a.lw); lastColor = a.color; lastLw = a.lw
+                }
+                val sweep = a.sweep.toDouble()
+                val n = min(4096, max(if (abs(sweep) > 6.2) 8 else 2, ceil(abs(sweep) * sqrt(rp / 2.0)).toInt()))
+                val step = sweep / n
+                val cs = cos(step)
+                val sn = sin(step)
+                var dx = rp * cos(a.a0.toDouble())
+                var dy = rp * sin(a.a0.toDouble())
+                var x0 = scx + dx.toFloat()
+                var y0 = scy - dy.toFloat()
+                for (k in 0 until n) {
+                    val ndx = dx * cs - dy * sn
+                    dy = dx * sn + dy * cs
+                    dx = ndx
+                    val x1 = scx + dx.toFloat()
+                    val y1 = scy - dy.toFloat()
+                    seg(c, x0, y0, x1, y1, l, t, r, b)
+                    x0 = x1; y0 = y1
+                }
+            }
+            flush(c)
+
+            for (tx in sp.texts) {
+                if (!layers[tx.layer].visible) continue
+                val ph = (tx.h * s).toFloat()
+                if (ph < 1.2f) continue
+                val ax = ((tx.x - cx) * s).toFloat() + px
+                val ay = py - ((tx.y - cy) * s).toFloat()
+                val reach = ph * (tx.maxLen * max(1f, tx.widthFactor) + tx.lines.size * 1.8f + 1f)
+                if (ax + reach < l || ax - reach > r || ay + reach < t || ay - reach > b) continue
+                val color = mapColor(tx.color)
+                if (ph < 4f) {
+                    // too small to read: draw a stand-in stroke along the baseline
+                    val len = ph * tx.maxLen * 0.62f * tx.widthFactor
+                    val rad = Math.toRadians(tx.rot.toDouble())
+                    val ux = cos(rad).toFloat()
+                    val uy = -sin(rad).toFloat()
+                    val start = -len * tx.hAlign / 2f
+                    line.color = color; line.alpha = 150; line.strokeWidth = max(1f, ph * 0.5f)
+                    c.drawLine(ax + ux * start, ay + uy * start, ax + ux * (start + len), ay + uy * (start + len), line)
+                    line.alpha = 255
+                    continue
+                }
+                if (ph > 3000f) continue
+                text.color = color
+                text.textSize = ph / 0.72f
+                text.textScaleX = tx.widthFactor.coerceIn(0.2f, 3f)
+                c.save()
+                c.translate(ax, ay)
+                if (tx.rot != 0f) c.rotate(-tx.rot)
+                val lh = ph * 1.67f
+                val total = ph + (tx.lines.size - 1) * lh
+                for (k in tx.lines.indices) {
+                    val str = tx.lines[k]
+                    if (str.isEmpty()) continue
+                    val w = if (tx.hAlign == 0) 0f else text.measureText(str)
+                    val base = when (tx.vAlign) {
+                        3 -> ph + k * lh
+                        2 -> ph + k * lh - total / 2
+                        1 -> ph + k * lh - total
+                        else -> k * lh
+                    }
+                    c.drawText(str, -w * tx.hAlign / 2f, base, text)
+                }
+                c.restore()
+            }
+
+            if (depth == 0 && sp.viewports.isNotEmpty()) {
+                val model = drawing?.model ?: return
+                for (vp in sp.viewports) {
+                    val vcx = ((vp.pcx - cx) * s).toFloat() + px
+                    val vcy = py - ((vp.pcy - cy) * s).toFloat()
+                    val hw = (vp.pw * s / 2).toFloat()
+                    val hh = (vp.ph * s / 2).toFloat()
+                    val cl = max(l, vcx - hw)
+                    val ct = max(t, vcy - hh)
+                    val cr = min(r, vcx + hw)
+                    val cb = min(b, vcy + hh)
+                    if (cl >= cr || ct >= cb) continue
+                    c.save()
+                    c.clipRect(cl, ct, cr, cb)
+                    draw(c, model, vp.mcx - model.ox, vp.mcy - model.oy, s * vp.scale, vcx, vcy, cl, ct, cr, cb, 1)
+                    c.restore()
+                }
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (oldw == 0 && drawing != null) zoomExtents() else redraw()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(bg)
+        val sp = space ?: return
+        val heavy = sp.segmentCount + (if (sp.viewports.isNotEmpty()) drawing!!.model.segmentCount else 0L) > HEAVY
+        if (!heavy) {
+            ui.draw(canvas, sp, cx, cy, scale, width / 2f, height / 2f, 0f, 0f, width.toFloat(), height.toFloat(), 0)
+        } else {
+            val bmp = cache
+            if (bmp != null && !bmp.isRecycled) {
+                val k = (scale / cacheScale).toFloat()
+                canvas.save()
+                canvas.translate(((cacheCx - cx) * scale).toFloat() + width / 2f, height / 2f - ((cacheCy - cy) * scale).toFloat())
+                canvas.scale(k, k)
+                canvas.drawBitmap(bmp, -bmp.width / 2f, -bmp.height / 2f, bmpPaint)
+                canvas.restore()
+            }
+            if (bmp == null || cacheGen != gen || cacheCx != cx || cacheCy != cy || cacheScale != scale) requestRender(sp)
+        }
+        drawOverlays(canvas)
+    }
+
+    private fun requestRender(sp: Space) {
+        if (rendering || width == 0 || height == 0) return
+        rendering = true
+        val rcx = cx
+        val rcy = cy
+        val rs = scale
+        val rg = gen
+        val w = width
+        val h = height
+        worker.execute {
+            val bmp = try {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    val c = Canvas(it)
+                    c.drawColor(bg)
+                    bgRenderer.draw(c, sp, rcx, rcy, rs, w / 2f, h / 2f, 0f, 0f, w.toFloat(), h.toFloat(), 0)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            post {
+                rendering = false
+                if (bmp != null) {
+                    val old = cache
+                    cache = bmp; cacheCx = rcx; cacheCy = rcy; cacheScale = rs; cacheGen = rg
+                    old?.recycle()
+                }
+                invalidate()
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        worker.shutdown()
+    }
+
+    // ------------------------------------------------------------------ overlays (annotations, tool feedback)
+
+    private fun drawOverlays(c: Canvas) {
+        val sp = space ?: return
+        highlight?.let { t ->
+            val x = sx(t.x.toDouble())
+            val y = sy(t.y.toDouble())
+            annoPaint.color = 0xFFFFD400.toInt(); annoPaint.strokeWidth = 2.5f * density
+            val r = max(18 * density, (t.h * scale * 1.4).toFloat())
+            c.drawCircle(x, y, r, annoPaint)
+        }
+        for (a in annos) if (a.space == sp.name) drawAnno(c, a, a === selected)
+        // in-progress tool
+        val n = pending.size / 2
+        if (n > 0 || sketch.size >= 4) {
+            annoPaint.color = Store.annoColor; annoPaint.strokeWidth = 2f * density
+            tmpPath.rewind()
+            for (i in 0 until n) {
+                val x = sx(pending[i * 2] - sp.ox)
+                val y = sy(pending[i * 2 + 1] - sp.oy)
+                if (i == 0) tmpPath.moveTo(x, y) else tmpPath.lineTo(x, y)
+                c.drawRect(x - 4 * density, y - 4 * density, x + 4 * density, y + 4 * density, annoPaint)
+            }
+            if (tool == "area" && n >= 3) tmpPath.close()
+            c.drawPath(tmpPath, annoPaint)
+            if (sketch.size >= 4) {
+                tmpPath.rewind()
+                for (i in 0 until sketch.size / 2) {
+                    val x = sx(sketch[i * 2] - sp.ox)
+                    val y = sy(sketch[i * 2 + 1] - sp.oy)
+                    if (i == 0) tmpPath.moveTo(x, y) else tmpPath.lineTo(x, y)
+                }
+                c.drawPath(tmpPath, annoPaint)
+            }
+            if (tool == "chain" && n >= 2) label(c, Fmt.length(pathLength(pending, false)), sx(pending[n * 2 - 2] - sp.ox), sy(pending[n * 2 - 1] - sp.oy) - 14 * density, Store.annoColor)
+        }
+        if (!snapX.isNaN() && tool != null) {
+            annoPaint.color = 0xFF00E5FF.toInt(); annoPaint.strokeWidth = 1.5f * density
+            c.drawRect(snapX - 7 * density, snapY - 7 * density, snapX + 7 * density, snapY + 7 * density, annoPaint)
+        }
+    }
+
+    private fun label(c: Canvas, s: String, x: Float, y: Float, color: Int) {
+        val w = labelPaint.measureText(s)
+        val h = labelPaint.textSize
+        tmpRect.set(x - w / 2 - 6 * density, y - h * 0.8f - 3 * density, x + w / 2 + 6 * density, y + h * 0.35f + 3 * density)
+        labelBg.color = if (bgWhite) 0xE6FFFFFF.toInt() else 0xD9101418.toInt()
+        c.drawRoundRect(tmpRect, 4 * density, 4 * density, labelBg)
+        labelPaint.color = if (Color.luminance(color) > 0.9f && bgWhite) Color.BLACK else color
+        c.drawText(s, x - w / 2, y, labelPaint)
+    }
+
+    private fun pathLength(p: List<Double>, closed: Boolean): Double {
+        var sum = 0.0
+        val n = p.size / 2
+        for (i in 0 until (if (closed) n else n - 1)) {
+            val j = (i + 1) % n
+            sum += hypot(p[j * 2] - p[i * 2], p[j * 2 + 1] - p[i * 2 + 1])
+        }
+        return sum
+    }
+
+    private fun polyArea(p: DoubleArray): Double {
+        var sum = 0.0
+        val n = p.size / 2
+        for (i in 0 until n) {
+            val j = (i + 1) % n
+            sum += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1]
+        }
+        return abs(sum) / 2
+    }
+
+    private fun drawAnno(c: Canvas, a: Anno, sel: Boolean) {
+        val n = a.pts.size / 2
+        if (n == 0) return
+        val color = if (bgWhite && a.color == Color.WHITE) Color.BLACK else a.color
+        annoPaint.color = color
+        annoPaint.strokeWidth = (if (sel) 3.5f else 2f) * density
+        annoFill.color = color
+        val x0 = ax(a, 0)
+        val y0 = ay(a, 0)
+        val x1 = if (n > 1) ax(a, 1) else x0
+        val y1 = if (n > 1) ay(a, 1) else y0
+        when (a.type) {
+            "line" -> c.drawLine(x0, y0, x1, y1, annoPaint)
+            "rect" -> c.drawRect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), annoPaint)
+            "ellipse" -> c.drawOval(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), annoPaint)
+            "cloud" -> {
+                val l = min(x0, x1)
+                val t = min(y0, y1)
+                val r = max(x0, x1)
+                val b = max(y0, y1)
+                val corners = floatArrayOf(l, t, r, t, r, b, l, b)
+                tmpPath.rewind()
+                tmpPath.moveTo(l, t)
+                for (e in 0..3) {
+                    val ex0 = corners[e * 2]
+                    val ey0 = corners[e * 2 + 1]
+                    val ex1 = corners[(e * 2 + 2) % 8]
+                    val ey1 = corners[(e * 2 + 3) % 8]
+                    val len = hypot(ex1 - ex0, ey1 - ey0)
+                    val k = max(1, (len / (18 * density)).toInt())
+                    val nx = (ey1 - ey0) / max(len, 1e-3f)
+                    val ny = -(ex1 - ex0) / max(len, 1e-3f)
+                    for (i in 1..k) {
+                        val mx = ex0 + (ex1 - ex0) * (i - 0.5f) / k
+                        val my = ey0 + (ey1 - ey0) * (i - 0.5f) / k
+                        val bump = len / k * 0.55f
+                        tmpPath.quadTo(mx + nx * bump, my + ny * bump, ex0 + (ex1 - ex0) * i / k, ey0 + (ey1 - ey0) * i / k)
+                    }
+                }
+                tmpPath.close()
+                c.drawPath(tmpPath, annoPaint)
+            }
+            "leader" -> {
+                c.drawLine(x0, y0, x1, y1, annoPaint)
+                arrow(c, x1, y1, x0, y0)
+                val w = labelPaint.measureText(a.text)
+                val dir = if (x1 >= x0) 1f else -1f
+                c.drawLine(x1, y1, x1 + dir * (w + 12 * density), y1, annoPaint)
+                labelPaint.color = color
+                c.drawText(a.text, if (dir > 0) x1 + 6 * density else x1 - w - 6 * density, y1 - 5 * density, labelPaint)
+            }
+            "sketch" -> {
+                tmpPath.rewind()
+                for (i in 0 until n) if (i == 0) tmpPath.moveTo(ax(a, i), ay(a, i)) else tmpPath.lineTo(ax(a, i), ay(a, i))
+                c.drawPath(tmpPath, annoPaint)
+            }
+            "text" -> {
+                labelPaint.color = color
+                val old = labelPaint.textSize
+                labelPaint.textSize = 16f * density
+                c.drawText(a.text, x0, y0, labelPaint)
+                if (sel) c.drawLine(x0, y0 + 4 * density, x0 + labelPaint.measureText(a.text), y0 + 4 * density, annoPaint)
+                labelPaint.textSize = old
+            }
+            "seq" -> {
+                val r = 13 * density
+                labelBg.color = if (bgWhite) Color.WHITE else Color.BLACK
+                c.drawCircle(x0, y0, r, labelBg)
+                c.drawCircle(x0, y0, r, annoPaint)
+                labelPaint.color = color
+                c.drawText(a.text, x0 - labelPaint.measureText(a.text) / 2, y0 + labelPaint.textSize * 0.36f, labelPaint)
+            }
+            "dist" -> {
+                c.drawLine(x0, y0, x1, y1, annoPaint)
+                tick(c, x0, y0, x1, y1); tick(c, x1, y1, x0, y0)
+                label(c, Fmt.length(hypot(a.pts[2] - a.pts[0], a.pts[3] - a.pts[1])), (x0 + x1) / 2, (y0 + y1) / 2 - 10 * density, color)
+            }
+            "chain" -> {
+                tmpPath.rewind()
+                for (i in 0 until n) {
+                    val x = ax(a, i)
+                    val y = ay(a, i)
+                    if (i == 0) tmpPath.moveTo(x, y) else tmpPath.lineTo(x, y)
+                    c.drawCircle(x, y, 3 * density, annoFill)
+                }
+                c.drawPath(tmpPath, annoPaint)
+                label(c, "합계 " + Fmt.length(pathLength(a.pts.asList(), false)), ax(a, n - 1), ay(a, n - 1) - 14 * density, color)
+            }
+            "area" -> {
+                tmpPath.rewind()
+                var mx = 0f
+                var my = 0f
+                for (i in 0 until n) {
+                    val x = ax(a, i)
+                    val y = ay(a, i)
+                    mx += x; my += y
+                    if (i == 0) tmpPath.moveTo(x, y) else tmpPath.lineTo(x, y)
+                }
+                tmpPath.close()
+                annoFill.alpha = 60
+                c.drawPath(tmpPath, annoFill)
+                annoFill.alpha = 255
+                c.drawPath(tmpPath, annoPaint)
+                label(c, "면적 " + Fmt.area(polyArea(a.pts)), mx / n, my / n - 2 * density, color)
+                label(c, "둘레 " + Fmt.length(pathLength(a.pts.asList(), true)), mx / n, my / n + 22 * density, color)
+            }
+            "angle" -> if (n >= 3) {
+                val x2 = ax(a, 2)
+                val y2 = ay(a, 2)
+                c.drawLine(x1, y1, x0, y0, annoPaint)
+                c.drawLine(x1, y1, x2, y2, annoPaint)
+                val a0 = atan2(a.pts[1] - a.pts[3], a.pts[0] - a.pts[2])
+                val a1 = atan2(a.pts[5] - a.pts[3], a.pts[4] - a.pts[2])
+                var d = Math.toDegrees(a1 - a0)
+                while (d > 180) d -= 360
+                while (d < -180) d += 360
+                val r = min(34 * density, min(hypot(x0 - x1, y0 - y1), hypot(x2 - x1, y2 - y1)) * 0.6f)
+                tmpRect.set(x1 - r, y1 - r, x1 + r, y1 + r)
+                c.drawArc(tmpRect, (-Math.toDegrees(a0)).toFloat(), (-d).toFloat(), false, annoPaint)
+                val mid = a0 + Math.toRadians(d) / 2
+                label(c, Fmt.angle(d), x1 + (r + 26 * density) * cos(mid).toFloat(), y1 - (r + 26 * density) * sin(mid).toFloat() + 5 * density, color)
+            }
+            "arclen", "radius" -> if (a.nums.size >= 5) {
+                val sp = space!!
+                val ccx = sx(a.nums[0] - sp.ox)
+                val ccy = sy(a.nums[1] - sp.oy)
+                val r = (a.nums[2] * scale).toFloat()
+                if (r < 30000f) {
+                    tmpRect.set(ccx - r, ccy - r, ccx + r, ccy + r)
+                    annoPaint.strokeWidth = (if (sel) 4.5f else 3f) * density
+                    c.drawArc(tmpRect, (-Math.toDegrees(a.nums[3])).toFloat(), (-Math.toDegrees(a.nums[4])).toFloat(), false, annoPaint)
+                    annoPaint.strokeWidth = 2f * density
+                }
+                if (a.type == "radius") {
+                    c.drawLine(ccx.coerceIn(-LIMIT, LIMIT), ccy.coerceIn(-LIMIT, LIMIT), x0, y0, annoPaint)
+                    label(c, "R " + Fmt.length(a.nums[2]), x0, y0 - 14 * density, color)
+                } else {
+                    label(c, "호 " + Fmt.length(a.nums[2] * abs(a.nums[4])), x0, y0 - 14 * density, color)
+                }
+            }
+            "coord" -> {
+                val k = 7 * density
+                c.drawLine(x0 - k, y0, x0 + k, y0, annoPaint)
+                c.drawLine(x0, y0 - k, x0, y0 + k, annoPaint)
+                label(c, Fmt.coord(a.pts[0], a.pts[1]), x0, y0 - 16 * density, color)
+            }
+        }
+    }
+
+    private fun tick(c: Canvas, x: Float, y: Float, ox: Float, oy: Float) {
+        val len = max(hypot(ox - x, oy - y), 1e-3f)
+        val nx = -(oy - y) / len * 7 * density
+        val ny = (ox - x) / len * 7 * density
+        c.drawLine(x - nx, y - ny, x + nx, y + ny, annoPaint)
+    }
+
+    private fun arrow(c: Canvas, fromX: Float, fromY: Float, tipX: Float, tipY: Float) {
+        val len = max(hypot(tipX - fromX, tipY - fromY), 1e-3f)
+        val ux = (fromX - tipX) / len
+        val uy = (fromY - tipY) / len
+        val k = 12 * density
+        tmpPath.rewind()
+        tmpPath.moveTo(tipX, tipY)
+        tmpPath.lineTo(tipX + ux * k - uy * k * 0.35f, tipY + uy * k + ux * k * 0.35f)
+        tmpPath.lineTo(tipX + ux * k + uy * k * 0.35f, tipY + uy * k - ux * k * 0.35f)
+        tmpPath.close()
+        c.drawPath(tmpPath, annoFill)
+    }
+
+    // ------------------------------------------------------------------ picking
+
+    /** Nearest drawing vertex (segment end, arc end or centre) within the snap radius, in space-relative coords. */
+    private fun snap(x: Float, y: Float): DoubleArray {
+        val sp = space!!
+        val px = wx(x)
+        val py = wy(y)
+        val tol = 18 * density / scale
+        var best = tol * tol
+        var bx = px
+        var by = py
+        var found = false
+        val layers = drawing!!.layers
+        fun test(vx: Double, vy: Double) {
+            val d = (vx - px) * (vx - px) + (vy - py) * (vy - py)
+            if (d < best) {
+                best = d; bx = vx; by = vy; found = true
+            }
+        }
+        for (b in sp.batches) {
+            if (!layers[b.layer].visible) continue
+            if (b.maxX < px - tol || b.minX > px + tol || b.maxY < py - tol || b.minY > py + tol) continue
+            val p = b.pts
+            var i = 0
+            while (i < b.n) {
+                test(p[i].toDouble(), p[i + 1].toDouble()); i += 2
+            }
+        }
+        for (a in sp.arcs) {
+            if (!layers[a.layer].visible) continue
+            if (abs(a.cx - px) > a.r + tol || abs(a.cy - py) > a.r + tol) continue
+            test(a.cx.toDouble(), a.cy.toDouble())
+            if (abs(a.sweep) < 6.28f) {
+                test(a.cx + a.r * cos(a.a0.toDouble()), a.cy + a.r * sin(a.a0.toDouble()))
+                test(a.cx + a.r * cos((a.a0 + a.sweep).toDouble()), a.cy + a.r * sin((a.a0 + a.sweep).toDouble()))
+            } else {
+                for (q in 0..3) test(a.cx + a.r * cos(q * PI / 2), a.cy + a.r * sin(q * PI / 2))
+            }
+        }
+        if (found) {
+            snapX = sx(bx); snapY = sy(by)
+        } else {
+            snapX = Float.NaN
+        }
+        return doubleArrayOf(bx + sp.ox, by + sp.oy)
+    }
+
+    private fun arcDistance(a: ArcInfo, px: Double, py: Double): Double {
+        val d = hypot(px - a.cx, py - a.cy)
+        if (abs(a.sweep) < 6.28f) {
+            var rel = atan2(py - a.cy, px - a.cx) - a.a0
+            if (a.sweep > 0) {
+                while (rel < 0) rel += 2 * PI
+                if (rel > a.sweep) return Double.MAX_VALUE
+            } else {
+                while (rel > 0) rel -= 2 * PI
+                if (rel < a.sweep) return Double.MAX_VALUE
+            }
+        }
+        return abs(d - a.r)
+    }
+
+    private fun pickArc(x: Float, y: Float): ArcInfo? {
+        val sp = space!!
+        val px = wx(x)
+        val py = wy(y)
+        var best = 22 * density / scale
+        var hit: ArcInfo? = null
+        val layers = drawing!!.layers
+        for (a in sp.arcs) {
+            if (!layers[a.layer].visible) continue
+            val d = arcDistance(a, px, py)
+            if (d < best) {
+                best = d; hit = a
+            }
+        }
+        return hit
+    }
+
+    private fun segDist(px: Double, py: Double, x1: Double, y1: Double, x2: Double, y2: Double): Double {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 == 0.0) 0.0 else (((px - x1) * dx + (py - y1) * dy) / l2).coerceIn(0.0, 1.0)
+        return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+    }
+
+    private fun pickLayer(x: Float, y: Float): Int {
+        val sp = space!!
+        val px = wx(x)
+        val py = wy(y)
+        val tol = 22 * density / scale
+        var best = tol
+        var hit = -1
+        val layers = drawing!!.layers
+        for (b in sp.batches) {
+            if (!layers[b.layer].visible) continue
+            if (b.maxX < px - tol || b.minX > px + tol || b.maxY < py - tol || b.minY > py + tol) continue
+            val p = b.pts
+            var i = 0
+            while (i < b.n) {
+                val d = segDist(px, py, p[i].toDouble(), p[i + 1].toDouble(), p[i + 2].toDouble(), p[i + 3].toDouble())
+                if (d < best) {
+                    best = d; hit = b.layer
+                }
+                i += 4
+            }
+        }
+        for (a in sp.arcs) {
+            if (!layers[a.layer].visible) continue
+            val d = arcDistance(a, px, py)
+            if (d < best) {
+                best = d; hit = a.layer
+            }
+        }
+        for (t in sp.texts) {
+            if (!layers[t.layer].visible) continue
+            val d = hypot(px - t.x, py - t.y)
+            if (d < best) {
+                best = d; hit = t.layer
+            }
+        }
+        return hit
+    }
+
+    private fun pickAnno(x: Float, y: Float): Anno? {
+        val sp = space ?: return null
+        val tol = 22 * density
+        var best = tol.toDouble()
+        var hit: Anno? = null
+        for (a in annos) {
+            if (a.space != sp.name) continue
+            val n = a.pts.size / 2
+            var d = Double.MAX_VALUE
+            for (i in 0 until n) {
+                val x0 = ax(a, i).toDouble()
+                val y0 = ay(a, i).toDouble()
+                d = min(d, hypot(x - x0, y - y0))
+                if (i + 1 < n && a.type != "rect" && a.type != "ellipse" && a.type != "cloud") {
+                    d = min(d, segDist(x.toDouble(), y.toDouble(), x0, y0, ax(a, i + 1).toDouble(), ay(a, i + 1).toDouble()))
+                }
+            }
+            if (n == 2 && (a.type == "rect" || a.type == "ellipse" || a.type == "cloud")) {
+                val l = min(ax(a, 0), ax(a, 1)).toDouble()
+                val r = max(ax(a, 0), ax(a, 1)).toDouble()
+                val t = min(ay(a, 0), ay(a, 1)).toDouble()
+                val b = max(ay(a, 0), ay(a, 1)).toDouble()
+                d = min(min(segDist(x.toDouble(), y.toDouble(), l, t, r, t), segDist(x.toDouble(), y.toDouble(), r, t, r, b)),
+                    min(segDist(x.toDouble(), y.toDouble(), r, b, l, b), segDist(x.toDouble(), y.toDouble(), l, b, l, t)))
+            }
+            if (a.type == "text") {
+                val w = labelPaint.measureText(a.text) * 1.2
+                if (x >= ax(a, 0) && x <= ax(a, 0) + w && abs(y - ay(a, 0)) < tol) d = 0.0
+            }
+            if (d < best) {
+                best = d; hit = a
+            }
+        }
+        return hit
+    }
+
+    // ------------------------------------------------------------------ tools
+
+    private fun addAnno(a: Anno) {
+        annos.add(a)
+        listener?.onAnnosChanged()
+        invalidate()
+    }
+
+    private fun onTap(x: Float, y: Float) {
+        val sp = space ?: return
+        val t = tool
+        if (t == null) {
+            highlight = null
+            select(pickAnno(x, y))
+            invalidate()
+            return
+        }
+        val color = Store.annoColor
+        when (t) {
+            "pickHide", "pickKeep" -> {
+                val layer = pickLayer(x, y)
+                if (layer < 0) {
+                    listener?.onMessage("객체를 찾지 못했습니다"); return
+                }
+                val layers = drawing!!.layers
+                if (t == "pickHide") layers[layer].visible = false
+                else for (i in layers.indices) layers[i].visible = i == layer
+                listener?.onMessage((if (t == "pickHide") "숨김: " else "유지: ") + layers[layer].name)
+                listener?.onLayersChanged()
+                redraw()
+            }
+            "arclen", "radius" -> {
+                val a = pickArc(x, y)
+                if (a == null) {
+                    listener?.onMessage("호나 원을 찾지 못했습니다"); return
+                }
+                addAnno(Anno(t, doubleArrayOf(wx(x) + sp.ox, wy(y) + sp.oy), "", color, sp.name,
+                    doubleArrayOf(a.cx + sp.ox, a.cy + sp.oy, a.r.toDouble(), a.a0.toDouble(), a.sweep.toDouble())))
+            }
+            "sketch" -> {}
+            else -> {
+                val p = snap(x, y)
+                pending.add(p[0]); pending.add(p[1])
+                val n = pending.size / 2
+                when (t) {
+                    "coord" -> commit(t, "")
+                    "seq" -> commit(t, ((annos.count { it.type == "seq" && it.space == sp.name }) + 1).toString())
+                    "text" -> askText("텍스트 입력") { s -> commit(t, s) }
+                    "leader" -> if (n == 2) askText("지시선 문자 입력") { s -> commit(t, s) }
+                    "angle" -> if (n == 3) commit(t, "")
+                    "line", "rect", "ellipse", "cloud", "dist" -> if (n == 2) commit(t, "")
+                }
+                invalidate()
+            }
+        }
+    }
+
+    private fun askText(title: String, done: (String) -> Unit) {
+        val l = listener ?: return
+        l.onAskText(title) { s ->
+            if (s.isBlank()) {
+                pending.clear(); invalidate()
+            } else done(s)
+        }
+    }
+
+    private fun commit(type: String, text: String) {
+        val sp = space ?: return
+        addAnno(Anno(type, pending.toDoubleArray(), text, Store.annoColor, sp.name))
+        pending.clear()
+    }
+
+    // ------------------------------------------------------------------ touch
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastSpan = 0f
+    private var moved = false
+    private var multi = false
+    private var downTime = 0L
+    private var lastTapTime = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+
+    private fun focusX(e: MotionEvent, skip: Int): Float {
+        var s = 0f
+        var n = 0
+        for (i in 0 until e.pointerCount) if (i != skip) {
+            s += e.getX(i); n++
+        }
+        return s / max(n, 1)
+    }
+
+    private fun focusY(e: MotionEvent, skip: Int): Float {
+        var s = 0f
+        var n = 0
+        for (i in 0 until e.pointerCount) if (i != skip) {
+            s += e.getY(i); n++
+        }
+        return s / max(n, 1)
+    }
+
+    private fun span(e: MotionEvent, skip: Int): Float {
+        val fx = focusX(e, skip)
+        val fy = focusY(e, skip)
+        var s = 0f
+        var n = 0
+        for (i in 0 until e.pointerCount) if (i != skip) {
+            s += hypot(e.getX(i) - fx, e.getY(i) - fy); n++
+        }
+        return if (n < 2) 0f else s / n
+    }
+
+    private fun zoomAt(fx: Float, fy: Float, factor: Double) {
+        val px = wx(fx)
+        val py = wy(fy)
+        scale = (scale * factor).coerceIn(1e-12, 1e12)
+        cx = px - (fx - width / 2f) / scale
+        cy = py + (fy - height / 2f) / scale
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (space == null) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                moved = false; multi = false; downTime = e.eventTime
+                sketch.clear()
+                if (tool == "sketch") {
+                    sketch.add(wx(e.x) + space!!.ox); sketch.add(wy(e.y) + space!!.oy)
+                }
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                multi = true
+                sketch.clear()
+                val skip = if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
+                lastX = focusX(e, skip); lastY = focusY(e, skip); lastSpan = span(e, skip)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val fx = focusX(e, -1)
+                val fy = focusY(e, -1)
+                if (!moved && !multi && hypot(fx - downX, fy - downY) > slop) moved = true
+                if (e.pointerCount >= 2) {
+                    val sp = span(e, -1)
+                    if (lastSpan > 10f && sp > 10f) zoomAt(fx, fy, (sp / lastSpan).toDouble())
+                    lastSpan = sp
+                    cx -= (fx - lastX) / scale
+                    cy += (fy - lastY) / scale
+                    redrawView()
+                } else if (moved) {
+                    if (tool == "sketch" && !multi) {
+                        sketch.add(wx(fx) + space!!.ox); sketch.add(wy(fy) + space!!.oy)
+                        invalidate()
+                    } else {
+                        cx -= (fx - lastX) / scale
+                        cy += (fy - lastY) / scale
+                        redrawView()
+                    }
+                }
+                lastX = fx; lastY = fy
+            }
+            MotionEvent.ACTION_UP -> {
+                if (tool == "sketch" && !multi && sketch.size >= 6) {
+                    addAnno(Anno("sketch", sketch.toDoubleArray(), "", Store.annoColor, space!!.name))
+                } else if (!moved && !multi && e.eventTime - downTime < 500) {
+                    val dbl = tool == null && e.eventTime - lastTapTime < 300 && hypot(e.x - lastTapX, e.y - lastTapY) < 40 * density
+                    if (dbl) {
+                        zoomAt(e.x, e.y, 2.0); redrawView(); lastTapTime = 0
+                    } else {
+                        lastTapTime = e.eventTime; lastTapX = e.x; lastTapY = e.y
+                        onTap(e.x, e.y)
+                    }
+                }
+                sketch.clear()
+            }
+            MotionEvent.ACTION_CANCEL -> sketch.clear()
+        }
+        return true
+    }
+
+    /** Pan/zoom changed: snap marker positions are stale. */
+    private fun redrawView() {
+        snapX = Float.NaN
+        invalidate()
+    }
+
+    companion object {
+        private const val LIMIT = 30000f
+        private const val HEAVY = 120_000L
+    }
+}
