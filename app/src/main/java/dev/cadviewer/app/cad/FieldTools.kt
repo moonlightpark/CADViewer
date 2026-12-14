@@ -98,6 +98,28 @@ object Pitch {
     }
 }
 
+/** Recognises tray fitting symbols by the way they are named in tray drawings, e.g. "600wx100h_90d_ve_out". */
+object Fittings {
+    private val SIZE = Regex("(?i)\\d{2,4}\\s*w.*x\\s*\\d{2,4}\\s*h")
+
+    /** True when a block name carries a width and height in the "…W x …H" form used for tray parts. */
+    fun isFitting(name: String) = SIZE.containsMatchIn(name)
+
+    /** What kind of fitting the name describes, from the usual suffixes; null when none is recognised. */
+    fun kind(name: String): String? {
+        val u = name.uppercase()
+        return when {
+            Regex("_VE(_|$)").containsMatchIn(u) || u.contains("_VE_") -> "수직 엘보"
+            Regex("_HE(_|$)").containsMatchIn(u) -> "수평 엘보"
+            Regex("_HT(_|$)").containsMatchIn(u) -> "수평 티"
+            Regex("_VT(_|$)").containsMatchIn(u) -> "수직 티"
+            u.contains("_RED") -> "레듀서"
+            Regex("_\\d+D(_|$)").containsMatchIn(u) -> "엘보"
+            else -> null
+        }
+    }
+}
+
 /** How often a block (symbol) is used in a space, with the insertion points of its first uses. */
 class BlockStat(val name: String, val highlighted: Boolean) {
     var count = 0

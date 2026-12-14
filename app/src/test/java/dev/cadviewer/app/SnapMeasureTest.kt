@@ -398,6 +398,19 @@ class SnapMeasureTest {
     }
 
     @Test
+    fun trayFittingNamesAreRecognised() {
+        val f = dev.cadviewer.app.cad.Fittings
+        for (n in listOf("300wx100h_90d_ve_out", "1000w_900w_X100h_ht", "900Wx100H_30D_VE", "HI_300Wx100H_HT", "600w_300w_x100h_red_left")) assertTrue(n, f.isFitting(n))
+        for (n in listOf("TRAY HANGER", "ANCHOR6", "Grid - 01 Head", "100H45", "CHAIR")) assertFalse(n, f.isFitting(n))
+        assertEquals("수직 엘보", f.kind("300wx100h_90d_ve_out"))
+        assertEquals("수평 티", f.kind("1000w_900w_X100h_ht"))
+        assertEquals("수평 엘보", f.kind("600wx100h_90d_he"))
+        assertEquals("레듀서", f.kind("600w_300w_x100h_red_left"))
+        assertEquals("엘보", f.kind("300wx100h_90d_r450"))
+        assertNull(f.kind("300wx100h"))
+    }
+
+    @Test
     fun cutPlanUsesWholeBarsThenPacksOffcuts() {
         val c = dev.cadviewer.app.cad.CutPlan
         // 7,400 and 4,100 from 3,000 stock: 2 + 1 whole bars, pieces 1,400 and 1,100 share one bar

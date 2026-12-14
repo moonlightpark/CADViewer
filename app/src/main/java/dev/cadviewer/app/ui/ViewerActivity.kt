@@ -286,12 +286,9 @@ class ViewerActivity : Activity(), CadView.Listener {
         val on = !Store.highlightOn
         Store.highlightOn = on
         updateHl()
+        cad.applySettings()
         val d = drawing
-        if (on && d != null && d.hlLayers + d.hlBlocks + d.hlTexts == 0) reload()
-        else {
-            cad.applySettings()
-            toast(if (on) "형광 강조 켬" else "형광 강조 끔")
-        }
+        toast(if (!on) "형광 강조 끔" else if (d != null && d.hlLayers + d.hlBlocks + d.hlTexts == 0) "형광 강조 켬 (이 도면에는 강조 단어에 해당하는 내용이 없습니다)" else "형광 강조 켬")
         if (openPanel == "settings") showSettings(0)
     }
 
@@ -356,7 +353,9 @@ class ViewerActivity : Activity(), CadView.Listener {
                     }
                     src = out
                 }
-                val d = DxfParser.parse(src, if (Store.highlightOn) Store.highlightList else emptyList()) { isDestroyed }
+                // Keywords are always applied while reading. The highlight switch only changes how matches are
+                // drawn, so counts, the materials list and the reading guide stay the same whether it is on or off.
+                val d = DxfParser.parse(src, Store.highlightList) { isDestroyed }
                 if (src != file) src.setLastModified(System.currentTimeMillis())
                 val annos = Anno.load(Store.annoFile(this, file.absolutePath))
                 runOnUiThread {
@@ -531,7 +530,20 @@ class ViewerActivity : Activity(), CadView.Listener {
             }
             sb.append("\n")
         }
-        val symbols = sp.blockStats.values.filter { it.highlighted }.sortedByDescending { it.count }
+        val fit = dev.cadviewer.app.cad.Fittings
+        val fittings = sp.blockStats.values.filter { fit.isFitting(it.name) }.sortedByDescending { it.count }
+        if (fittings.isNotEmpty()) {
+            sb.append("■ 트레이 부속 (기호 이름으로 센 값, ").append(fittings.size).append("종 ")
+                .append(String.format(Locale.US, "%,d", fittings.sumOf { it.count })).append("개)\n")
+            for (b in fittings.take(60)) {
+                sb.append("  · ").append(b.name).append("  ").append(String.format(Locale.US, "%,d", b.count)).append("개")
+                fit.kind(b.name)?.let { sb.append("  (").append(it).append(")") }
+                sb.append("\n")
+            }
+            if (fittings.size > 60) sb.append("  … 나머지는 도구의 '수량 집계'에서 볼 수 있습니다\n")
+            sb.append("\n")
+        }
+        val symbols = sp.blockStats.values.filter { it.highlighted && !fit.isFitting(it.name) }.sortedByDescending { it.count }
         if (symbols.isNotEmpty()) {
             sb.append("■ 지지물 기호 수량 (도면에서 센 값)\n")
             for (b in symbols) sb.append("  · ").append(b.name).append("  ").append(String.format(Locale.US, "%,d", b.count)).append("개\n")
@@ -546,7 +558,11 @@ class ViewerActivity : Activity(), CadView.Listener {
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("CAD", text))
                 toast("클립보드에 복사했습니다")
             }
-            .setNegativeButton("닫기", null).show()
+            .setNegativeButton("닫기", null).create().apply {
+                // a stray touch beside the list should not close it
+                setCanceledOnTouchOutside(false)
+                show()
+            }
     }
 
     override fun onAskMark(callback: (Int, String) -> Unit) {
@@ -590,7 +606,14 @@ class ViewerActivity : Activity(), CadView.Listener {
             tool != null -> {
                 stripText.text = cad.toolHint()
                 if (tool != "pickHide" && tool != "pickKeep") stripButton("실행취소") { cad.undoPoint() }
-                if (cad.needsFinish) stripButton("완료", 0xFF6FD08C.toInt()) { cad.finishTool() }
+                if (cad.needsFinish) stripButton("완료", 0xFF6FD08C.toInt()) {
+                    val before = cad.annos.size
+                    cad.finishTool()
+                    // a finished material path goes straight back to the list, where its cutting plan now appears
+                    if (tool == "matpath" && cad.annos.size > before) {
+                        cad.cancelTool(); showMaterials()
+                    }
+                }
                 stripButton("닫기") { cad.cancelTool() }
                 strip.visibility = View.VISIBLE
             }
@@ -691,6 +714,7 @@ class ViewerActivity : Activity(), CadView.Listener {
                 Triple("count", "수량 집계") { closePanel(); showCounts() },
                 Triple("traylist", "트레이 목록") { closePanel(); showTrayList() },
                 Triple("status", "작업 현황") { closePanel(); showWorkStatus() },
+                Triple("materials", "자재 목록") { closePanel(); showMaterials() },
             ))
             "settings" -> showSettings(0)
         }
