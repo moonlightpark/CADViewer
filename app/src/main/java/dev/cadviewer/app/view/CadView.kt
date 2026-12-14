@@ -8,12 +8,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import dev.cadviewer.app.cad.ArcInfo
 import dev.cadviewer.app.cad.COLOR_FG
 import dev.cadviewer.app.cad.Drawing
+import dev.cadviewer.app.cad.Snapper
 import dev.cadviewer.app.cad.Space
 import dev.cadviewer.app.cad.TextItem
 import dev.cadviewer.app.data.Anno
@@ -65,6 +67,7 @@ class CadView(context: Context) : View(context) {
     private var highlight: TextItem? = null
     private var snapX = Float.NaN
     private var snapY = Float.NaN
+    private var snapKind = Snapper.NONE
 
     private val density = resources.displayMetrics.density
     private val mmPx = resources.displayMetrics.xdpi / 25.4f
@@ -73,6 +76,7 @@ class CadView(context: Context) : View(context) {
     private var lineweights = false
     private var fg = Color.WHITE
     private var bg = Color.BLACK
+    private var typeface: Typeface = Typeface.SANS_SERIF
 
     private val ui = Renderer()
     private val bgRenderer = Renderer()
@@ -100,9 +104,12 @@ class CadView(context: Context) : View(context) {
     // ------------------------------------------------------------------ public API
 
     fun applySettings() {
-        bgWhite = Store.bgWhite; mono = Store.mono; lineweights = Store.lineweights
-        bg = if (bgWhite) Color.WHITE else Color.BLACK
+        val mode = Store.bgMode
+        bgWhite = mode == 1; mono = Store.mono; lineweights = Store.lineweights
+        bg = BACKGROUNDS[mode]
         fg = if (bgWhite) Color.BLACK else Color.WHITE
+        typeface = Fonts.current()
+        labelPaint.typeface = Typeface.create(typeface, Typeface.BOLD)
         redraw()
     }
 
@@ -213,6 +220,14 @@ class CadView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Removes every annotation of this drawing, on all layouts. */
+    fun clearAllAnnos() {
+        annos.clear()
+        select(null)
+        listener?.onAnnosChanged()
+        invalidate()
+    }
+
     fun select(a: Anno?) {
         if (selected === a) return
         selected = a
@@ -229,7 +244,7 @@ class CadView(context: Context) : View(context) {
         "sketch" -> "스케치: 한 손가락으로 그리세요 (두 손가락으로 이동)"
         "text" -> "텍스트: 넣을 위치를 탭하세요"
         "seq" -> "시퀀스: 번호를 넣을 위치를 탭하세요"
-        "dist" -> "거리: 두 점을 탭하세요"
+        "dist" -> "거리: 두 점을 탭 (길게 눌러 끌면 확대경)"
         "chain" -> "연속: 점을 차례로 탭한 뒤 완료를 누르세요"
         "area" -> "영역: 꼭짓점을 차례로 탭한 뒤 완료를 누르세요"
         "angle" -> "각도: 첫 변의 점, 꼭짓점, 둘째 변의 점 순으로 탭하세요"
@@ -254,7 +269,7 @@ class CadView(context: Context) : View(context) {
         if (mono || c == COLOR_FG) return fg
         val luma = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
         if (bgWhite && luma > 185) return Color.rgb(Color.red(c) * 5 / 10, Color.green(c) * 5 / 10, Color.blue(c) * 5 / 10)
-        if (!bgWhite && luma < 45) return 0xFF707070.toInt()
+        if (!bgWhite && luma < 70) return 0xFF8A8A8A.toInt()
         return c
     }
 
@@ -417,6 +432,7 @@ class CadView(context: Context) : View(context) {
                 }
                 if (ph > 3000f) continue
                 text.color = color
+                text.typeface = typeface
                 text.textSize = ph / 0.72f
                 text.textScaleX = tx.widthFactor.coerceIn(0.2f, 3f)
                 c.save()
@@ -468,7 +484,7 @@ class CadView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(bg)
         val sp = space ?: return
-        val heavy = sp.segmentCount + (if (sp.viewports.isNotEmpty()) drawing!!.model.segmentCount else 0L) > HEAVY
+        val heavy = isHeavy(sp)
         if (!heavy) {
             ui.draw(canvas, sp, cx, cy, scale, width / 2f, height / 2f, 0f, 0f, width.toFloat(), height.toFloat(), 0)
         } else {
@@ -558,10 +574,91 @@ class CadView(context: Context) : View(context) {
             }
             if (tool == "chain" && n >= 2) label(c, Fmt.length(pathLength(pending, false)), sx(pending[n * 2 - 2] - sp.ox), sy(pending[n * 2 - 1] - sp.oy) - 14 * density, Store.annoColor)
         }
-        if (!snapX.isNaN() && tool != null) {
-            annoPaint.color = 0xFF00E5FF.toInt(); annoPaint.strokeWidth = 1.5f * density
-            c.drawRect(snapX - 7 * density, snapY - 7 * density, snapX + 7 * density, snapY + 7 * density, annoPaint)
+        if (precise) drawPrecise(c, sp)
+        if (!snapX.isNaN() && tool != null) snapMarker(c, snapX, snapY, snapKind)
+    }
+
+    /** Marker shape tells which kind of point was caught: square end, triangle mid, cross intersection, circle centre. */
+    private fun snapMarker(c: Canvas, x: Float, y: Float, kind: Int) {
+        val k = 7.5f * density
+        annoPaint.color = 0xFF00E5FF.toInt(); annoPaint.strokeWidth = 1.8f * density
+        when (kind) {
+            Snapper.END -> c.drawRect(x - k, y - k, x + k, y + k, annoPaint)
+            Snapper.MID -> {
+                tmpPath.rewind(); tmpPath.moveTo(x, y - k); tmpPath.lineTo(x + k, y + k); tmpPath.lineTo(x - k, y + k); tmpPath.close()
+                c.drawPath(tmpPath, annoPaint)
+            }
+            Snapper.INTERSECTION -> {
+                c.drawLine(x - k, y - k, x + k, y + k, annoPaint); c.drawLine(x - k, y + k, x + k, y - k, annoPaint)
+            }
+            Snapper.CENTER -> c.drawCircle(x, y, k, annoPaint)
+            Snapper.QUADRANT -> {
+                tmpPath.rewind(); tmpPath.moveTo(x, y - k); tmpPath.lineTo(x + k, y); tmpPath.lineTo(x, y + k); tmpPath.lineTo(x - k, y); tmpPath.close()
+                c.drawPath(tmpPath, annoPaint)
+            }
+            Snapper.NEAREST -> {
+                tmpPath.rewind(); tmpPath.moveTo(x - k, y - k); tmpPath.lineTo(x + k, y - k); tmpPath.lineTo(x - k, y + k); tmpPath.lineTo(x + k, y + k); tmpPath.close()
+                c.drawPath(tmpPath, annoPaint)
+            }
         }
+    }
+
+    private fun isHeavy(sp: Space) = sp.segmentCount + (if (sp.viewports.isNotEmpty()) drawing!!.model.segmentCount else 0L) > HEAVY
+
+    /** Long-press placement: cross-hair above the finger, rubber band from the last point, and a magnifier. */
+    private fun drawPrecise(c: Canvas, sp: Space) {
+        val color = Store.annoColor
+        val n = pending.size / 2
+        annoPaint.color = color; annoPaint.strokeWidth = 2f * density
+        if (n > 0) {
+            val lx = sx(pending[n * 2 - 2] - sp.ox)
+            val ly = sy(pending[n * 2 - 1] - sp.oy)
+            c.drawLine(lx, ly, hoverSx, hoverSy, annoPaint)
+            if (tool == "dist" || tool == "chain" || tool == "line") {
+                val d = hypot(hoverPt[0] - pending[n * 2 - 2], hoverPt[1] - pending[n * 2 - 1])
+                label(c, Fmt.length(d), (lx + hoverSx) / 2, (ly + hoverSy) / 2 - 10 * density, color)
+            }
+        }
+        val k = 16 * density
+        annoPaint.color = fg; annoPaint.strokeWidth = 1.2f * density
+        c.drawLine(hoverSx - k, hoverSy, hoverSx + k, hoverSy, annoPaint)
+        c.drawLine(hoverSx, hoverSy - k, hoverSx, hoverSy + k, annoPaint)
+
+        // magnifier
+        val r = 66 * density
+        val cxp = width / 2f
+        var cyp = 106 * density + r
+        if (hoverSy < cyp + r + 60 * density) cyp = height - r - 20 * density
+        val hx = hoverPt[0] - sp.ox
+        val hy = hoverPt[1] - sp.oy
+        c.save()
+        tmpPath.rewind(); tmpPath.addCircle(cxp, cyp, r, Path.Direction.CW)
+        c.clipPath(tmpPath)
+        c.drawColor(bg)
+        val bmp = cache
+        if (!isHeavy(sp)) {
+            ui.draw(c, sp, hx, hy, scale * LOUPE, cxp, cyp, cxp - r, cyp - r, cxp + r, cyp + r, 0)
+        } else if (bmp != null && !bmp.isRecycled) {
+            val z = (scale * LOUPE / cacheScale).toFloat()
+            c.save()
+            c.translate(cxp + ((cacheCx - hx) * scale * LOUPE).toFloat(), cyp - ((cacheCy - hy) * scale * LOUPE).toFloat())
+            c.scale(z, z)
+            c.drawBitmap(bmp, -bmp.width / 2f, -bmp.height / 2f, bmpPaint)
+            c.restore()
+        }
+        if (n > 0) {
+            annoPaint.color = color; annoPaint.strokeWidth = 2f * density
+            val px = cxp + ((pending[n * 2 - 2] - hoverPt[0]) * scale * LOUPE).toFloat()
+            val py = cyp - ((pending[n * 2 - 1] - hoverPt[1]) * scale * LOUPE).toFloat()
+            c.drawLine(px.coerceIn(-LIMIT, LIMIT), py.coerceIn(-LIMIT, LIMIT), cxp, cyp, annoPaint)
+        }
+        annoPaint.color = fg; annoPaint.strokeWidth = 1.2f * density
+        c.drawLine(cxp - r, cyp, cxp + r, cyp, annoPaint)
+        c.drawLine(cxp, cyp - r, cxp, cyp + r, annoPaint)
+        if (snapKind != Snapper.NONE) snapMarker(c, cxp, cyp, snapKind)
+        c.restore()
+        annoPaint.color = 0xFF2F86E0.toInt(); annoPaint.strokeWidth = 3f * density
+        c.drawCircle(cxp, cyp, r, annoPaint)
     }
 
     private fun label(c: Canvas, s: String, x: Float, y: Float, color: Int) {
@@ -660,7 +757,7 @@ class CadView(context: Context) : View(context) {
             }
             "seq" -> {
                 val r = 13 * density
-                labelBg.color = if (bgWhite) Color.WHITE else Color.BLACK
+                labelBg.color = bg
                 c.drawCircle(x0, y0, r, labelBg)
                 c.drawCircle(x0, y0, r, annoPaint)
                 labelPaint.color = color
@@ -765,71 +862,26 @@ class CadView(context: Context) : View(context) {
 
     // ------------------------------------------------------------------ picking
 
-    /** Nearest drawing vertex (segment end, arc end or centre) within the snap radius, in space-relative coords. */
+    /** Object snap at a screen position. Returns absolute drawing coordinates and remembers the marker. */
     private fun snap(x: Float, y: Float): DoubleArray {
         val sp = space!!
-        val px = wx(x)
-        val py = wy(y)
-        val tol = 18 * density / scale
-        var best = tol * tol
-        var bx = px
-        var by = py
-        var found = false
-        val layers = drawing!!.layers
-        fun test(vx: Double, vy: Double) {
-            val d = (vx - px) * (vx - px) + (vy - py) * (vy - py)
-            if (d < best) {
-                best = d; bx = vx; by = vy; found = true
-            }
-        }
-        for (b in sp.batches) {
-            if (!layers[b.layer].visible) continue
-            if (b.maxX < px - tol || b.minX > px + tol || b.maxY < py - tol || b.minY > py + tol) continue
-            val p = b.pts
-            var i = 0
-            while (i < b.n) {
-                test(p[i].toDouble(), p[i + 1].toDouble()); i += 2
-            }
-        }
-        for (a in sp.arcs) {
-            if (!layers[a.layer].visible) continue
-            if (abs(a.cx - px) > a.r + tol || abs(a.cy - py) > a.r + tol) continue
-            test(a.cx.toDouble(), a.cy.toDouble())
-            if (abs(a.sweep) < 6.28f) {
-                test(a.cx + a.r * cos(a.a0.toDouble()), a.cy + a.r * sin(a.a0.toDouble()))
-                test(a.cx + a.r * cos((a.a0 + a.sweep).toDouble()), a.cy + a.r * sin((a.a0 + a.sweep).toDouble()))
-            } else {
-                for (q in 0..3) test(a.cx + a.r * cos(q * PI / 2), a.cy + a.r * sin(q * PI / 2))
-            }
-        }
-        if (found) {
-            snapX = sx(bx); snapY = sy(by)
+        val r = Snapper.snap(sp, drawing!!.layers, wx(x), wy(y), SNAP_DP * density / scale)
+        snapKind = r.kind
+        if (r.kind != Snapper.NONE) {
+            snapX = sx(r.x); snapY = sy(r.y)
         } else {
             snapX = Float.NaN
         }
-        return doubleArrayOf(bx + sp.ox, by + sp.oy)
+        return doubleArrayOf(r.x + sp.ox, r.y + sp.oy)
     }
 
-    private fun arcDistance(a: ArcInfo, px: Double, py: Double): Double {
-        val d = hypot(px - a.cx, py - a.cy)
-        if (abs(a.sweep) < 6.28f) {
-            var rel = atan2(py - a.cy, px - a.cx) - a.a0
-            if (a.sweep > 0) {
-                while (rel < 0) rel += 2 * PI
-                if (rel > a.sweep) return Double.MAX_VALUE
-            } else {
-                while (rel > 0) rel -= 2 * PI
-                if (rel < a.sweep) return Double.MAX_VALUE
-            }
-        }
-        return abs(d - a.r)
-    }
+    private fun arcDistance(a: ArcInfo, px: Double, py: Double) = Snapper.arcDistance(a, px, py)
 
     private fun pickArc(x: Float, y: Float): ArcInfo? {
         val sp = space!!
         val px = wx(x)
         val py = wy(y)
-        var best = 22 * density / scale
+        var best = 22.0 * density / scale
         var hit: ArcInfo? = null
         val layers = drawing!!.layers
         for (a in sp.arcs) {
@@ -961,23 +1013,43 @@ class CadView(context: Context) : View(context) {
                     listener?.onMessage("호나 원을 찾지 못했습니다"); return
                 }
                 addAnno(Anno(t, doubleArrayOf(wx(x) + sp.ox, wy(y) + sp.oy), "", color, sp.name,
-                    doubleArrayOf(a.cx + sp.ox, a.cy + sp.oy, a.r.toDouble(), a.a0.toDouble(), a.sweep.toDouble())))
+                    doubleArrayOf(a.cx + sp.ox, a.cy + sp.oy, a.r, a.a0, a.sweep)))
             }
             "sketch" -> {}
-            else -> {
-                val p = snap(x, y)
-                pending.add(p[0]); pending.add(p[1])
-                val n = pending.size / 2
-                when (t) {
-                    "coord" -> commit(t, "")
-                    "seq" -> commit(t, ((annos.count { it.type == "seq" && it.space == sp.name }) + 1).toString())
-                    "text" -> askText("텍스트 입력") { s -> commit(t, s) }
-                    "leader" -> if (n == 2) askText("지시선 문자 입력") { s -> commit(t, s) }
-                    "angle" -> if (n == 3) commit(t, "")
-                    "line", "rect", "ellipse", "cloud", "dist" -> if (n == 2) commit(t, "")
-                }
-                invalidate()
-            }
+            else -> placePoint(snap(x, y))
+        }
+    }
+
+    private fun isPointTool() = tool != null && tool != "sketch" && tool != "pickHide" && tool != "pickKeep" && tool != "arclen" && tool != "radius"
+
+    private fun placePoint(p: DoubleArray) {
+        val sp = space ?: return
+        val t = tool ?: return
+        pending.add(p[0]); pending.add(p[1])
+        val n = pending.size / 2
+        when (t) {
+            "coord" -> commit(t, "")
+            "seq" -> commit(t, ((annos.count { it.type == "seq" && it.space == sp.name }) + 1).toString())
+            "text" -> askText("텍스트 입력") { s -> commit(t, s) }
+            "leader" -> if (n == 2) askText("지시선 문자 입력") { s -> commit(t, s) }
+            "angle" -> if (n == 3) commit(t, "")
+            "line", "rect", "ellipse", "cloud", "dist" -> if (n == 2) commit(t, "")
+        }
+        invalidate()
+    }
+
+    /** One-line summary of an annotation for the selection bar. */
+    fun describe(a: Anno): String {
+        val p = a.pts
+        return when (a.type) {
+            "dist" -> "거리 " + Fmt.length(hypot(p[2] - p[0], p[3] - p[1])) + "   ΔX " + Fmt.length(abs(p[2] - p[0])) + "   ΔY " + Fmt.length(abs(p[3] - p[1]))
+            "chain" -> "연속 합계 " + Fmt.length(pathLength(p.asList(), false)) + " (" + (p.size / 2 - 1) + "구간)"
+            "area" -> "면적 " + Fmt.area(polyArea(p)) + "   둘레 " + Fmt.length(pathLength(p.asList(), true))
+            "radius" -> if (a.nums.size >= 5) "반지름 " + Fmt.length(a.nums[2]) + "   지름 " + Fmt.length(a.nums[2] * 2) else "반지름"
+            "arclen" -> if (a.nums.size >= 5) "호 길이 " + Fmt.length(a.nums[2] * abs(a.nums[4])) + "   반지름 " + Fmt.length(a.nums[2]) else "호 길이"
+            "coord" -> Fmt.coord(p[0], p[1])
+            "line" -> "선 길이 " + Fmt.length(hypot(p[2] - p[0], p[3] - p[1]))
+            else -> "주석이 선택되었습니다"
         }
     }
 
@@ -1010,6 +1082,29 @@ class CadView(context: Context) : View(context) {
     private var lastTapTime = 0L
     private var lastTapX = 0f
     private var lastTapY = 0f
+    private var precise = false
+    private var hoverSx = 0f
+    private var hoverSy = 0f
+    private var hoverPt = DoubleArray(2)
+    private val longPress = Runnable {
+        if (!moved && !multi && isPointTool()) {
+            precise = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            updateHover(lastX, lastY)
+        }
+    }
+
+    /** In precise mode the target sits above the finger so it stays visible. */
+    private fun updateHover(x: Float, y: Float) {
+        val ty = y - 64 * density
+        hoverPt = snap(x, ty)
+        if (snapKind != Snapper.NONE) {
+            hoverSx = snapX; hoverSy = snapY
+        } else {
+            hoverSx = x; hoverSy = ty
+        }
+        invalidate()
+    }
 
     private fun focusX(e: MotionEvent, skip: Int): Float {
         var s = 0f
@@ -1059,17 +1154,31 @@ class CadView(context: Context) : View(context) {
                     sketch.add(wx(e.x) + space!!.ox); sketch.add(wy(e.y) + space!!.oy)
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
+                precise = false
+                removeCallbacks(longPress)
+                if (isPointTool()) postDelayed(longPress, 330)
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
                 multi = true
                 sketch.clear()
+                removeCallbacks(longPress)
+                if (precise) {
+                    precise = false; snapX = Float.NaN
+                }
                 val skip = if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
                 lastX = focusX(e, skip); lastY = focusY(e, skip); lastSpan = span(e, skip)
             }
             MotionEvent.ACTION_MOVE -> {
                 val fx = focusX(e, -1)
                 val fy = focusY(e, -1)
-                if (!moved && !multi && hypot(fx - downX, fy - downY) > slop) moved = true
+                if (precise) {
+                    updateHover(fx, fy)
+                    lastX = fx; lastY = fy
+                    return true
+                }
+                if (!moved && !multi && hypot(fx - downX, fy - downY) > slop) {
+                    moved = true; removeCallbacks(longPress)
+                }
                 if (e.pointerCount >= 2) {
                     val sp = span(e, -1)
                     if (lastSpan > 10f && sp > 10f) zoomAt(fx, fy, (sp / lastSpan).toDouble())
@@ -1090,6 +1199,13 @@ class CadView(context: Context) : View(context) {
                 lastX = fx; lastY = fy
             }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                if (precise) {
+                    precise = false
+                    placePoint(hoverPt)
+                    sketch.clear()
+                    return true
+                }
                 if (tool == "sketch" && !multi && sketch.size >= 6) {
                     addAnno(Anno("sketch", sketch.toDoubleArray(), "", Store.annoColor, space!!.name))
                 } else if (!moved && !multi && e.eventTime - downTime < 500) {
@@ -1103,7 +1219,9 @@ class CadView(context: Context) : View(context) {
                 }
                 sketch.clear()
             }
-            MotionEvent.ACTION_CANCEL -> sketch.clear()
+            MotionEvent.ACTION_CANCEL -> {
+                sketch.clear(); removeCallbacks(longPress); precise = false
+            }
         }
         return true
     }
@@ -1117,5 +1235,8 @@ class CadView(context: Context) : View(context) {
     companion object {
         private const val LIMIT = 30000f
         private const val HEAVY = 120_000L
+        private const val SNAP_DP = 20f
+        private const val LOUPE = 3.0
+        val BACKGROUNDS = intArrayOf(Color.BLACK, Color.WHITE, 0xFF33373D.toInt())
     }
 }

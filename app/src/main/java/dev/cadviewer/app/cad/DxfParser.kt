@@ -58,7 +58,10 @@ class DxfParser private constructor() {
     private val drawing = Drawing()
     private val layerIndex = HashMap<String, Int>()
     private val blocks = HashMap<String, Block>()
-    private val modelEnts = ArrayList<Ent>()
+    private val model = Space("Model")
+    private var modelCount = 0
+    private var cancel: () -> Boolean = { false }
+    private var pairs = 0
     private val paperEnts = ArrayList<Ent>()
     private val blockRecordByHandle = HashMap<String, String>()
     private val layoutByBlock = HashMap<String, Pair<String, Int>>()
@@ -81,6 +84,7 @@ class DxfParser private constructor() {
             eof = true; code = 0; value = "EOF"
             return false
         }
+        if ((++pairs and 0x3FFFF) == 0 && cancel()) throw DxfException("취소됨")
         code = c.trim().toIntOrNull() ?: -1
         var s = if (code == 1 || code == 3) v.trimEnd('\r', '\n') else v.trim()
         if (s.indexOf("\\U+") >= 0) s = TextCodec.unicodeEscapes(s)
@@ -238,7 +242,13 @@ class DxfParser private constructor() {
                 next(); continue
             }
             val e = readEntity() ?: continue
-            if (e.paper) paperEnts.add(e) else modelEnts.add(e)
+            if (e.paper) paperEnts.add(e)
+            else {
+                // flattened straight away: holding a million top-level entities until the end costs more
+                // memory than the display list they turn into
+                emit(e, IDENTITY, model, -1, UNSET, 0, 0)
+                modelCount++
+            }
         }
     }
 
@@ -573,11 +583,9 @@ class DxfParser private constructor() {
 
     private fun build(): Drawing {
         if (drawing.layers.isEmpty()) layerIdx("0")
-        val identity = Xf(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-        val model = Space("Model")
+        val identity = IDENTITY
         drawing.spaces.add(model)
-        val mEnts = if (modelEnts.isNotEmpty()) modelEnts else blocks["*MODEL_SPACE"]?.ents ?: modelEnts
-        for (e in mEnts) emit(e, identity, model, -1, UNSET, 0, 0)
+        if (modelCount == 0) blocks["*MODEL_SPACE"]?.ents?.let { for (e in it) emit(e, identity, model, -1, UNSET, 0, 0) }
         model.finish()
 
         // paper spaces: block name -> entities
@@ -759,7 +767,7 @@ class DxfParser private constructor() {
             }
             T_VIEWPORT -> {
                 if (e.i1 == 1 || depth > 0 || d[2] <= 0 || d[3] <= 0 || d[6] <= 0) return
-                if (sp === drawing.spaces.firstOrNull()) return
+                if (sp === model) return
                 val b = sp.batch(lay, color, lw)
                 val x0 = d[0] - d[2] / 2
                 val x1 = d[0] + d[2] / 2
@@ -780,23 +788,24 @@ class DxfParser private constructor() {
             val sy0 = xf.y(cx + r * cos(a0), cy + r * sin(a0))
             if (!(wcx.isFinite() && wcy.isFinite() && sx0.isFinite() && sy0.isFinite())) return
             sp.origin(wcx, wcy)
-            val wr = (r * xf.sx).toFloat()
-            val fx = sp.rx(wcx)
-            val fy = sp.ry(wcy)
-            sp.arcs.add(ArcInfo(lay, color, lw, fx, fy, wr, atan2(sy0 - wcy, sx0 - wcx).toFloat(), (if (xf.det < 0) -sweep else sweep).toFloat()))
+            val wr = r * xf.sx
+            val ax = wcx - sp.ox
+            val ay = wcy - sp.oy
+            val w0 = atan2(sy0 - wcy, sx0 - wcx)
+            val ws = if (xf.det < 0) -sweep else sweep
+            sp.arcs.add(ArcInfo(lay, color, lw, ax, ay, wr, w0, ws))
+            fun g(x: Double, y: Double) = sp.grow(x.toFloat(), y.toFloat())
             if (abs(sweep) >= 2 * PI - 1e-9) {
-                sp.grow(fx - wr, fy - wr); sp.grow(fx + wr, fy + wr)
+                g(ax - wr, ay - wr); g(ax + wr, ay + wr)
             } else {
                 // bound by end points plus the axis extremes the sweep passes through
-                val w0 = atan2(sy0 - wcy, sx0 - wcx)
-                val ws = if (xf.det < 0) -sweep else sweep
-                sp.grow(fx + wr * cos(w0).toFloat(), fy + wr * sin(w0).toFloat())
-                sp.grow(fx + wr * cos(w0 + ws).toFloat(), fy + wr * sin(w0 + ws).toFloat())
+                g(ax + wr * cos(w0), ay + wr * sin(w0))
+                g(ax + wr * cos(w0 + ws), ay + wr * sin(w0 + ws))
                 val lo = min(w0, w0 + ws)
                 val hi = max(w0, w0 + ws)
                 var q = ceil(lo / (PI / 2)).toInt()
                 while (q * (PI / 2) <= hi) {
-                    sp.grow(fx + wr * cos(q * PI / 2).toFloat(), fy + wr * sin(q * PI / 2).toFloat()); q++
+                    g(ax + wr * cos(q * PI / 2), ay + wr * sin(q * PI / 2)); q++
                 }
             }
             return
@@ -818,6 +827,7 @@ class DxfParser private constructor() {
 
     companion object {
         private val EMPTY = DoubleArray(0)
+        private val IDENTITY = Xf(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         private const val UNSET = 1
         private const val INVISIBLE = -99
         private const val T_LINE = 1
@@ -832,9 +842,11 @@ class DxfParser private constructor() {
         private const val T_DIM = 10
         private const val T_VIEWPORT = 11
 
-        fun parse(file: File): Drawing {
+        /** [cancel] is polled while reading; returning true aborts the parse with a [DxfException]. */
+        fun parse(file: File, cancel: () -> Boolean = { false }): Drawing {
             val cs = detectCharset(file)
             val p = DxfParser()
+            p.cancel = cancel
             file.inputStream().use { ins ->
                 p.br = BufferedReader(InputStreamReader(ins, cs), 1 shl 16)
                 p.parseAll()

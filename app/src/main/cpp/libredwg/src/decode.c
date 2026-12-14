@@ -1269,28 +1269,27 @@ decompress_R2004_section (Bit_Chain *restrict dat, BITCODE_RC *restrict decomp,
           else
             lit_length = read_literal_length (dat, &opcode1);
         }
-      else if (opcode1 >= 0x12 && opcode1 <= 0x1F)
-        {
-          comp_bytes = (opcode1 & 0x0F) + 2;
-          comp_offset = read_two_byte_offset (dat, &lit_length) + 0x3FFF;
-
-          if (lit_length != 0)
-            opcode1 = 0x00;
-          else
-            lit_length = read_literal_length (dat, &opcode1);
-        }
-      else if (opcode1 == 0x10)
-        {
-          comp_bytes = read_long_compression_offset (dat) + 9;
-          comp_offset = read_two_byte_offset (dat, &lit_length) + 0x3FFF;
-
-          if (lit_length != 0)
-            opcode1 = 0x00;
-          else
-            lit_length = read_literal_length (dat, &opcode1);
-        }
       else if (opcode1 == 0x11)
         break; // Terminates the input stream, everything is ok
+      else if (opcode1 >= 0x10 && opcode1 <= 0x1F)
+        {
+          /* CADViewer patch (not in upstream 0.13.3): bit 3 of the opcode is
+             the high bit of the offset (+0x4000), and only the low 3 bits are
+             the length. Upstream treated all 4 bits as length, which corrupts
+             sections whose decompressed size exceeds 32K (large drawings with
+             thousands of data pages in the section map). */
+          const uint32_t hi = (opcode1 & 0x08) ? 0x4000 : 0;
+          if ((opcode1 & 0x07) == 0)
+            comp_bytes = read_long_compression_offset (dat) + 9;
+          else
+            comp_bytes = (opcode1 & 0x07) + 2;
+          comp_offset = read_two_byte_offset (dat, &lit_length) + 0x3FFF + hi;
+
+          if (lit_length != 0)
+            opcode1 = 0x00;
+          else
+            lit_length = read_literal_length (dat, &opcode1);
+        }
       else
         {
           LOG_ERROR ("Invalid opcode 0x%x in input stream at pos %" PRIuSIZE,

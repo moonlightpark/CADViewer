@@ -33,7 +33,7 @@ class PdfActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(Color.WHITE) }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; pad(4, 0, 4, 0) }
         top.addView(icon("back", BLUE, 48, 10) { finish() })
-        top.addView(label(file.nameWithoutExtension, 18f, TEXT_DARK).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }, lp(0, WRAP, 1f))
+        top.addView(label(file.nameWithoutExtension, 18f, TEXT_DARK).apply { gravity = Gravity.CENTER }.marquee(), lp(0, WRAP, 1f))
         top.addView(icon("share", BLUE, 48, 10) { shareFile(file) })
         root.addView(top, lp(MATCH, dp(54)))
         view = PageView(this)

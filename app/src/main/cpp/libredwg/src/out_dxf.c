@@ -1262,7 +1262,12 @@ dxf_fixup_string (Bit_Chain *restrict dat, char *restrict str, const int opts,
             }
           *_buf = '\0';
           len = (long)strlen (cquote (_buf, len, str));
-          if (len > 255 && dxf == 1)
+          /* CADViewer patch (not in upstream 0.13.3): never split long
+             strings. Upstream cut them at 255 bytes, in the middle of UTF-8
+             sequences, and omitted the continuation group code for the last
+             chunk, which shifted every following code/value pair by a line.
+             The app's own DXF reader accepts lines of any length. */
+          if (0 && len > 255 && dxf == 1)
             {
               char *bufp = &_buf[0];
               // GROUP 1 already printed
@@ -1282,7 +1287,7 @@ dxf_fixup_string (Bit_Chain *restrict dat, char *restrict str, const int opts,
       else
         {
           long len = (long)strlen (str);
-          if (len > 255 && dxf == 1)
+          if (0 && len > 255 && dxf == 1) /* CADViewer patch, see above */
             {
               // GROUP 1 already printed
               while (len > 0)

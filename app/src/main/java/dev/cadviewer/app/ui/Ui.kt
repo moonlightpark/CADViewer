@@ -47,7 +47,19 @@ fun Context.label(text: String, sizeSp: Float, color: Int, bold: Boolean = false
     this.text = text
     textSize = sizeSp
     setTextColor(color)
-    if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    typeface = if (bold) dev.cadviewer.app.view.Fonts.koreanBold else dev.cadviewer.app.view.Fonts.korean
+    // CJK fonts declare very tall bounding metrics; without this every line of text gets large blank bands
+    includeFontPadding = false
+}
+
+/** Shows text that does not fit by scrolling it right-to-left on one line instead of cutting it off. */
+fun TextView.marquee() = apply {
+    setSingleLine(true)
+    ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+    marqueeRepeatLimit = -1
+    setHorizontallyScrolling(true)
+    isFocusable = false
+    isSelected = true          // the marquee only runs while the view is selected (or focused)
 }
 
 /** Icon above a caption, as used in toolbars and tool grids. */
@@ -61,7 +73,7 @@ fun Context.iconButton(name: String, caption: String, color: Int, iconDp: Int = 
     addView(label(caption, textSp, color).apply {
         gravity = Gravity.CENTER; maxLines = 1
         setAutoSizeTextTypeUniformWithConfiguration(7, textSp.toInt().coerceAtLeast(8), 1, TypedValue.COMPLEX_UNIT_SP)
-    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(18)))
+    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)))
     background = ripple(false)
     setOnClickListener { onClick() }
 }

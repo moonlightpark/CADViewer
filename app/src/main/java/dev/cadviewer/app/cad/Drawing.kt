@@ -11,11 +11,39 @@ class Layer(val name: String, val color: Int, val lw: Int, val initiallyVisible:
 /** Line segments sharing layer, colour and lineweight: x1,y1,x2,y2 quadruples relative to the space origin. */
 class Batch(val layer: Int, val color: Int, val lw: Int) {
     var pts = FloatArray(64)
+
+    /**
+     * Residuals left over after rounding each coordinate to Float (value = pts[i] + lo[i]).
+     * Rendering only needs [pts]; snapping and measuring add [lo] back so results stay exact
+     * even when coordinates are large. Null when the space is too big to afford it.
+     */
+    var lo: FloatArray? = FloatArray(64)
     var n = 0
     var minX = Float.MAX_VALUE
     var minY = Float.MAX_VALUE
     var maxX = -Float.MAX_VALUE
     var maxY = -Float.MAX_VALUE
+
+    /** Exact coordinate at index [i] of [pts], relative to the space origin. */
+    fun exact(i: Int): Double {
+        val l = lo
+        return if (l != null) pts[i].toDouble() + l[i] else pts[i].toDouble()
+    }
+
+    fun addExact(x1: Double, y1: Double, x2: Double, y2: Double) {
+        val fx1 = x1.toFloat()
+        val fy1 = y1.toFloat()
+        val fx2 = x2.toFloat()
+        val fy2 = y2.toFloat()
+        val at = n
+        add(fx1, fy1, fx2, fy2)
+        var l = lo ?: return
+        if (at + 4 > l.size) {
+            l = l.copyOf(pts.size); lo = l
+        }
+        l[at] = (x1 - fx1).toFloat(); l[at + 1] = (y1 - fy1).toFloat()
+        l[at + 2] = (x2 - fx2).toFloat(); l[at + 3] = (y2 - fy2).toFloat()
+    }
 
     fun add(x1: Float, y1: Float, x2: Float, y2: Float) {
         if (n + 4 > pts.size) pts = pts.copyOf(pts.size * 2)
@@ -73,7 +101,7 @@ class TextItem(
 }
 
 /** Circular arc kept for the arc-length and radius tools. Angles in radians, sweep is signed. */
-class ArcInfo(val layer: Int, val color: Int, val lw: Int, val cx: Float, val cy: Float, val r: Float, val a0: Float, val sweep: Float)
+class ArcInfo(val layer: Int, val color: Int, val lw: Int, val cx: Double, val cy: Double, val r: Double, val a0: Double, val sweep: Double)
 
 /** Paper-space viewport showing model space. Paper coords are relative to the paper space origin. */
 class ViewportRef(
@@ -117,10 +145,13 @@ class Space(val name: String) {
 
     fun batch(layer: Int, color: Int, lw: Int): Batch {
         val key = (layer.toLong() shl 40) or ((color.toLong() and 0xFFFFFFFFL) shl 8) or (lw.coerceIn(0, 255).toLong())
-        if (key == lastKey) return lastBatch!!
+        if (key == lastKey && lastBatch!!.n < BATCH_FLOATS) return lastBatch!!
         var b = batchMap[key]
-        if (b == null) {
+        // A full batch is closed and a fresh one started. Capping the size keeps array growth cheap:
+        // a single multi-million-segment array would need a copy as large as itself every time it grew.
+        if (b == null || b.n >= BATCH_FLOATS) {
             b = Batch(layer, color, lw)
+            if (!exact) b.lo = null
             batchMap[key] = b
             batches.add(b)
         }
@@ -131,14 +162,20 @@ class Space(val name: String) {
     fun seg(b: Batch, x1: Double, y1: Double, x2: Double, y2: Double) {
         if (!(x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite())) return
         origin(x1, y1)
-        val fx1 = rx(x1)
-        val fy1 = ry(y1)
-        val fx2 = rx(x2)
-        val fy2 = ry(y2)
-        b.add(fx1, fy1, fx2, fy2)
+        val t = if (b.n >= BATCH_FLOATS) batch(b.layer, b.color, b.lw) else b
+        t.addExact(x1 - ox, y1 - oy, x2 - ox, y2 - oy)
         segmentCount++
-        grow(fx1, fy1); grow(fx2, fy2)
+        if (exact && segmentCount > EXACT_LIMIT) {
+            // too many segments to keep residuals in memory: fall back to Float precision
+            exact = false
+            for (bt in batches) bt.lo = null
+        }
+        grow(rx(x1), ry(y1)); grow(rx(x2), ry(y2))
     }
+
+    /** False when residuals were dropped and snapped coordinates are only Float-accurate. */
+    var exact = true
+        private set
 
     fun grow(x: Float, y: Float) {
         if (x < minX) minX = x
@@ -149,12 +186,21 @@ class Space(val name: String) {
 
     fun finish() {
         batchMap.clear(); lastBatch = null; lastKey = Long.MIN_VALUE
-        for (b in batches) if (b.pts.size > b.n) b.pts = b.pts.copyOf(b.n)
+        for (b in batches) {
+            if (b.pts.size > b.n) b.pts = b.pts.copyOf(b.n)
+            b.lo?.let { if (it.size != b.n) b.lo = it.copyOf(b.n) }
+        }
         batches.sortBy { it.layer }
         arcs.sortWith(compareBy({ it.layer }, { it.color }, { it.lw }))
         segmentCount += arcs.size * 16L
     }
 }
+
+/** Segment coordinates per batch (four floats per segment) before a new batch is started. */
+const val BATCH_FLOATS = 1 shl 20
+
+/** Above this many segments a space stops storing exact residuals (about 16 bytes per segment). */
+const val EXACT_LIMIT = 3_000_000L
 
 class Drawing {
     val layers = ArrayList<Layer>()

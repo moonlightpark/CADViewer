@@ -50,6 +50,11 @@ class ViewerActivity : Activity(), CadView.Listener {
     private lateinit var stripButtons: LinearLayout
     private lateinit var loading: LinearLayout
     private lateinit var lwButton: View
+    private lateinit var topBar: View
+    private lateinit var subBar: View
+    private lateinit var bottomBar: View
+    private lateinit var fullExit: View
+    private var fullscreen = false
     private val toolbarButtons = HashMap<String, LinearLayout>()
     private var openPanel: String? = null
     private var drawing: Drawing? = null
@@ -67,9 +72,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         // top bar
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(white); pad(4, 0, 4, 0) }
         top.addView(icon("back", BLUE, 48, 10) { finish() })
-        top.addView(label(file.nameWithoutExtension, 19f, TEXT_DARK).apply {
-            gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-        }, lp(0, WRAP, 1f))
+        top.addView(label(file.nameWithoutExtension, 19f, TEXT_DARK).apply { gravity = Gravity.CENTER }.marquee(), lp(0, WRAP, 1f))
         top.addView(icon("searchText", BLUE, 48, 9) { searchText() })
         val menuBtn = icon("menu", BLUE, 48, 9)
         menuBtn.background = ripple()
@@ -84,13 +87,14 @@ class ViewerActivity : Activity(), CadView.Listener {
 
         val overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val sub = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xE6121416.toInt()); pad(2, 0, 4, 0) }
-        sub.addView(icon("extents", 0xFFB8BCC0.toInt(), 46, 9) { cad.zoomExtents() })
+        sub.addView(icon("extents", 0xFFB8BCC0.toInt(), 46, 9) { setFullscreen(true) })
         lwButton = icon("lineweight", 0xFFB8BCC0.toInt(), 46, 9) {
             Store.lineweights = !Store.lineweights
             cad.applySettings(); updateLw()
             toast(if (Store.lineweights) "선 굵기 표시" else "선 굵기 숨김")
         }
         sub.addView(lwButton)
+        sub.addView(icon("contrast", 0xFFB8BCC0.toInt(), 46, 9) { cycleBackground() })
         sub.addView(View(this), lp(0, 1, 1f))
         sub.addView(icon("pages", 0xFF4FA3E8.toInt(), 46, 8) { switchDrawing() })
         overlay.addView(sub, lp(MATCH, dp(48)))
@@ -103,13 +107,20 @@ class ViewerActivity : Activity(), CadView.Listener {
         overlay.addView(strip, lp(MATCH, dp(46)))
         frame.addView(overlay, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
+        fullExit = icon("collapse", Color.WHITE, 46, 10) { setFullscreen(false) }.apply {
+            background = rounded(0x99202428.toInt(), dp(23f)); visibility = View.GONE
+        }
+        frame.addView(fullExit, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(34), 0, 0) })
+
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; isClickable = true }
         frame.addView(panel, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
 
         loading = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.BLACK); isClickable = true
-            addView(ProgressBar(context))
-            addView(label("도면을 여는 중…", 14f, 0xFFB8BCC0.toInt()).apply { pad(0, 14, 0, 0) })
+            // explicit WRAP widths: a vertical LinearLayout would otherwise stretch children and left-align the text
+            addView(ProgressBar(context), lp(WRAP, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            addView(label("도면을 여는 중…", 15f, 0xFFB8BCC0.toInt()).apply { pad(0, 14, 0, 0); gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER },
+                lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
         }
         frame.addView(loading, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(frame, lp(MATCH, 0, 1f))
@@ -129,10 +140,50 @@ class ViewerActivity : Activity(), CadView.Listener {
         tb("tools", "tools", "도구") { toggle("tools") }
         tb("settings", "settings", "설정") { toggle("settings") }
         root.addView(bar, lp(MATCH, dp(72)))
+        topBar = top; subBar = sub; bottomBar = bar
         setContentView(root)
         window.statusBarColor = white
         updateLw()
         load()
+    }
+
+    /**
+     * Full-screen view: hides the title bar, tool bars and system bars so the canvas takes the whole
+     * display, then fits the drawing to it. Leaving it restores the bars and fits again.
+     */
+    private fun setFullscreen(on: Boolean) {
+        if (drawing == null) return
+        fullscreen = on
+        if (on) {
+            closePanel(); cad.cancelTool(); cad.select(null)
+        }
+        val v = if (on) View.GONE else View.VISIBLE
+        topBar.visibility = v; subBar.visibility = v; bottomBar.visibility = v
+        fullExit.visibility = if (on) View.VISIBLE else View.GONE
+        if (!on) updateStrip() else strip.visibility = View.GONE
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (on) {
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        } else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        // fit once the canvas has its new size
+        cad.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                cad.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                cad.post { cad.zoomExtents() }
+            }
+        })
+        cad.requestLayout()
+        if (on) toast("전체 화면 보기입니다. 왼쪽 위 버튼이나 뒤로 키로 돌아갑니다")
+    }
+
+    /** One tap switches the canvas background: black, white, grey. */
+    private fun cycleBackground() {
+        val next = (Store.bgMode + 1) % 3
+        Store.bgMode = next
+        cad.applySettings()
+        loading.setBackgroundColor(CadView.BACKGROUNDS[next])
+        toast("배경: " + listOf("검정색", "흰색", "회색")[next])
+        if (openPanel == "settings") showSettings(0)
     }
 
     private fun updateLw() {
@@ -147,7 +198,10 @@ class ViewerActivity : Activity(), CadView.Listener {
                 var src = file
                 if (file.extension.equals("dwg", true)) {
                     if (!DwgNative.available) throw IllegalStateException("이 빌드에는 DWG 변환 모듈이 없습니다")
-                    val out = File(cacheDir, "dwg_${file.absolutePath.hashCode().toUInt()}_${file.lastModified()}_${file.length()}.dxf")
+                    // "v2": bump when the bundled converter changes so stale conversions are not reused
+                    val key = "dwg_v2_${file.absolutePath.hashCode().toUInt()}_"
+                    val out = File(cacheDir, "$key${file.lastModified()}_${file.length()}.dxf")
+                    pruneConversions(out, key)
                     if (!out.exists() || out.length() == 0L) {
                         val rc = DwgNative.dwgToDxf(file.absolutePath, out.absolutePath)
                         if (rc != 0 || !out.exists()) {
@@ -157,7 +211,8 @@ class ViewerActivity : Activity(), CadView.Listener {
                     }
                     src = out
                 }
-                val d = DxfParser.parse(src)
+                val d = DxfParser.parse(src) { isDestroyed }
+                if (src != file) src.setLastModified(System.currentTimeMillis())
                 val annos = Anno.load(Store.annoFile(this, file.absolutePath))
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
@@ -171,11 +226,30 @@ class ViewerActivity : Activity(), CadView.Listener {
             } catch (t: Throwable) {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    AlertDialog.Builder(this).setTitle("도면을 열 수 없습니다").setMessage(t.message ?: t.toString())
+                    val msg = if (t is OutOfMemoryError) "도면이 너무 커서 메모리가 부족합니다. 다른 앱을 닫고 다시 시도해 주세요." else t.message ?: t.toString()
+                    AlertDialog.Builder(this).setTitle("도면을 열 수 없습니다").setMessage(msg)
                         .setPositiveButton("확인") { _, _ -> finish() }.setCancelable(false).show()
                 }
             }
         }.start()
+    }
+
+    /**
+     * Converted drawings can be hundreds of megabytes. Keeps the one about to be used plus the two most
+     * recent others within a 600 MB budget; older converter versions and earlier conversions of the same
+     * file (it was edited or re-imported) are always dropped.
+     */
+    private fun pruneConversions(current: File, sameFilePrefix: String) {
+        val all = cacheDir.listFiles { f -> f.name.startsWith("dwg_") && f.name.endsWith(".dxf") } ?: return
+        var budget = 600L * 1024 * 1024
+        var kept = 0
+        for (f in all.sortedByDescending { it.lastModified() }) {
+            if (f == current) continue
+            val keep = f.name.startsWith("dwg_v2_") && !f.name.startsWith(sameFilePrefix) && kept < 2 && f.length() <= budget
+            if (keep) {
+                kept++; budget -= f.length()
+            } else f.delete()
+        }
     }
 
     // ------------------------------------------------------------------ CadView.Listener
@@ -196,7 +270,10 @@ class ViewerActivity : Activity(), CadView.Listener {
             .setPositiveButton("확인") { _, _ -> answered = true; callback(input.text.toString()) }
             .setNegativeButton("취소", null)
             .setOnDismissListener { if (!answered) callback("") }
-            .show()
+            .create().apply {
+                window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                show()
+            }
         input.requestFocus()
     }
 
@@ -218,7 +295,7 @@ class ViewerActivity : Activity(), CadView.Listener {
                 strip.visibility = View.VISIBLE
             }
             cad.selected != null -> {
-                stripText.text = "주석이 선택되었습니다"
+                stripText.text = cad.describe(cad.selected!!)
                 stripButton("삭제", 0xFFFF7B6B.toInt()) { cad.deleteSelected() }
                 stripButton("닫기") { cad.select(null) }
                 strip.visibility = View.VISIBLE
@@ -440,9 +517,11 @@ class ViewerActivity : Activity(), CadView.Listener {
             }
             box.addView(gridBox)
             section("배경색")
-            box.addView(radios(listOf("검정색", "흰색"), if (Store.bgWhite) 1 else 0) { Store.bgWhite = it == 1 }.apply { pad(10, 6, 0, 0) })
+            box.addView(radios(listOf("검정색", "흰색", "회색"), Store.bgMode) { Store.bgMode = it }.apply { pad(10, 6, 0, 0) })
             section("도면 색상")
             box.addView(radios(listOf("원본 색상", "검정색/흰색"), if (Store.mono) 1 else 0) { Store.mono = it == 1 }.apply { pad(10, 6, 0, 0) })
+            section("글꼴")
+            box.addView(radios(listOf("Noto Sans KR (기본)", "기기 글꼴"), Store.fontMode) { Store.fontMode = it }.apply { pad(10, 6, 0, 0) })
         } else {
             fun rowOf(caption: String, v: View) = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; pad(6, 4, 6, 4)
@@ -561,6 +640,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         m.menu.add(0, 1, 0, "파일 공유")
         m.menu.add(0, 2, 0, "스냅샷 저장")
         m.menu.add(0, 3, 0, "이 화면의 주석 모두 삭제")
+        m.menu.add(0, 5, 0, "이 도면의 주석 모두 삭제")
         m.menu.add(0, 4, 0, "도면 정보")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -568,6 +648,8 @@ class ViewerActivity : Activity(), CadView.Listener {
                 2 -> saveSnapshot()
                 3 -> AlertDialog.Builder(this).setMessage("현재 화면(${cad.space?.name})의 주석을 모두 삭제할까요?")
                     .setPositiveButton("삭제") { _, _ -> cad.clearAnnos() }.setNegativeButton("취소", null).show()
+                5 -> AlertDialog.Builder(this).setMessage("이 도면의 모든 화면에 남긴 주석과 측정 ${cad.annos.size}개를 삭제할까요?")
+                    .setPositiveButton("삭제") { _, _ -> cad.clearAllAnnos() }.setNegativeButton("취소", null).show()
                 4 -> drawing?.let { d ->
                     val sp = cad.space
                     val info = "파일: ${file.name}\n크기: ${Fmt.size(file.length())}\n형식 버전: ${d.version.ifEmpty { "-" }}\n" +
@@ -584,6 +666,7 @@ class ViewerActivity : Activity(), CadView.Listener {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            fullscreen -> setFullscreen(false)
             openPanel != null -> closePanel()
             cad.tool != null -> cad.cancelTool()
             cad.selected != null -> cad.select(null)

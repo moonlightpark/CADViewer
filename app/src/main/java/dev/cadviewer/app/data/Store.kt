@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.cadviewer.app.cad.Units
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -59,6 +60,40 @@ object Store {
         persist()
     }
 
+    // ------------------------------------------------------------------ clearing usage traces
+
+    fun clearRecents() {
+        recents.clear(); persist()
+    }
+
+    fun clearFavorites() {
+        favorites.clear(); persist()
+    }
+
+    fun annoDir(ctx: Context) = File(ctx.filesDir, "anno")
+    fun snapshotDir(ctx: Context) = File(docsDir(ctx), "스냅샷")
+    fun importedDirs(ctx: Context) = listOf(File(docsDir(ctx), "받은 파일"), File(docsDir(ctx), "압축 해제"))
+    fun cacheFiles(ctx: Context): List<File> = ctx.cacheDir.listFiles { f -> f.name.startsWith("dwg_") }?.toList() ?: emptyList()
+
+    fun dirSize(f: File): Long = if (f.isDirectory) (f.listFiles()?.sumOf { dirSize(it) } ?: 0L) else f.length()
+    fun fileCount(f: File): Int = if (f.isDirectory) (f.listFiles()?.sumOf { fileCount(it) } ?: 0) else 1
+
+    /** Deletes a folder's contents; recents and favourites that pointed into it are dropped too. */
+    fun wipe(dir: File) {
+        dir.listFiles()?.forEach { it.deleteRecursively() }
+        recents.removeAll { !File(it.first).exists() }
+        favorites.removeAll { !File(it).exists() }
+        persist()
+    }
+
+    /** Restores every viewer preference to its default while keeping the file lists. */
+    fun resetSettings() {
+        val e = sp.edit()
+        for (k in listOf("annoColor", "bgWhite", "fontMode", "mono", "lineweights", "drawUnit", "lenUnit", "lenPrec",
+            "areaUnit", "areaPrec", "coordUnit", "coordPrec", "measureScale")) e.remove(k)
+        e.apply()
+    }
+
     fun docsDir(ctx: Context): File = (ctx.getExternalFilesDir(null) ?: ctx.filesDir).apply { mkdirs() }
 
     /** Copies the bundled sample drawing into the documents folder on first launch. */
@@ -107,8 +142,12 @@ object Store {
 
     var annoColor: Int
         get() = int("annoColor", ANNO_COLORS[2]); set(v) = put("annoColor", v)
-    var bgWhite: Boolean
-        get() = int("bgWhite", 0) == 1; set(v) = put("bgWhite", if (v) 1 else 0)
+    /** 0 black, 1 white, 2 grey (stored under the original "bgWhite" key, so 0/1 keep their meaning) */
+    var bgMode: Int
+        get() = int("bgWhite", 0).coerceIn(0, 2); set(v) = put("bgWhite", v)
+    /** 0 Noto Sans KR (default), 1 the device's system font */
+    var fontMode: Int
+        get() = int("fontMode", 0); set(v) = put("fontMode", v)
     var mono: Boolean
         get() = int("mono", 0) == 1; set(v) = put("mono", if (v) 1 else 0)
     var lineweights: Boolean
@@ -141,40 +180,17 @@ object Store {
 }
 
 object Fmt {
-    private val toMm = doubleArrayOf(1.0, 1000.0, 25.4)
+    fun length(v: Double): String = Units.length(v, Store.measureScale.toDouble(), Store.drawUnit, Store.lenUnit, Store.lenPrec)
 
-    private fun num(v: Double, prec: Int): String {
-        if (prec >= 0) return String.format(Locale.US, "%.${prec}f", v)
-        val s = String.format(Locale.US, "%.3f", v)
-        return if (s.contains('.')) s.trimEnd('0').trimEnd('.') else s
-    }
-
-    private fun conv(v: Double, unit: Int, power: Int): Pair<Double, String> {
-        if (unit == 0) return v to ""
-        var mm = v
-        repeat(power) { mm *= toMm[Store.drawUnit] }
-        return if (unit == 1) mm to (if (power == 2) "mm²" else "mm")
-        else (if (power == 2) mm / 1e6 else mm / 1e3) to (if (power == 2) "m²" else "m")
-    }
-
-    fun length(v: Double): String {
-        val (x, u) = conv(v * Store.measureScale, Store.lenUnit, 1)
-        return num(x, Store.lenPrec) + u
-    }
-
-    fun area(v: Double): String {
-        val k = Store.measureScale.toDouble()
-        val (x, u) = conv(v * k * k, Store.areaUnit, 2)
-        return num(x, Store.areaPrec) + u
-    }
+    fun area(v: Double): String = Units.area(v, Store.measureScale.toDouble(), Store.drawUnit, Store.areaUnit, Store.areaPrec)
 
     fun coord(x: Double, y: Double): String {
-        val (cx, u) = conv(x, Store.coordUnit, 1)
-        val (cy, _) = conv(y, Store.coordUnit, 1)
-        return "X=" + num(cx, Store.coordPrec) + u + "  Y=" + num(cy, Store.coordPrec) + u
+        val (cx, u) = Units.convert(x, Store.drawUnit, Store.coordUnit, 1)
+        val (cy, _) = Units.convert(y, Store.drawUnit, Store.coordUnit, 1)
+        return "X=" + Units.num(cx, Store.coordPrec) + u + "  Y=" + Units.num(cy, Store.coordPrec) + u
     }
 
-    fun angle(deg: Double): String = num(abs(deg), 2) + "°"
+    fun angle(deg: Double): String = Units.num(abs(deg), 2) + "°"
 
     fun size(bytes: Long): String = when {
         bytes < 1024 -> "${bytes}B"

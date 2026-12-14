@@ -87,6 +87,8 @@ class HomeActivity : Activity() {
         filesPage.addView(pathBar, lp(MATCH, dp(46)))
         val listFrame = FrameLayout(this)
         listView = ListView(this).apply { divider = android.graphics.drawable.ColorDrawable(0xFF8A8A8A.toInt()); dividerHeight = dp(1); setBackgroundColor(dark) }
+        // room below the last row so the floating buttons never cover its menu button
+        listView.setPadding(0, 0, 0, dp(170)); listView.clipToPadding = false
         listFrame.addView(listView, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyText = label("", 15f, 0xFF9A9DA0.toInt()).apply { gravity = Gravity.CENTER; pad(30, 0, 30, 0) }
         listFrame.addView(emptyText, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
@@ -205,7 +207,7 @@ class HomeActivity : Activity() {
                 FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { bottomMargin = dp(7) })
             row.addView(badge, lp(dp(44), dp(44)))
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; pad(10, 8, 4, 8) }
-            col.addView(label(f.name, 18f, Color.WHITE).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            col.addView(label(f.name, 18f, Color.WHITE).marquee())
             val meta = LinearLayout(ctx).apply { pad(0, 10, 0, 0) }
             meta.addView(label(dateFmt.format(Date(f.lastModified())), 13.5f, Color.WHITE), lp(0, WRAP, 1f))
             if (!f.isDirectory) meta.addView(label(Fmt.size(f.length()), 13.5f, Color.WHITE))
@@ -382,7 +384,9 @@ class HomeActivity : Activity() {
             }
         }
         list.setOnItemClickListener { _, _, pos, _ -> dialog.dismiss(); open(results[pos]) }
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dialog.show()
+        input.requestFocus()
     }
 
     // ------------------------------------------------------------------ info page
@@ -393,6 +397,7 @@ class HomeActivity : Activity() {
         fun q(ic: String, cap: String, act: () -> Unit) = quick.addView(iconButton(ic, cap, Color.WHITE, 38, 13f, act), lp(0, dp(86), 1f))
         q("plus", "파일 가져오기") { pickFile() }
         q("storage", "저장소 접근") { requestAllFiles() }
+        q("broom", "기록 지우기") { clearTraces() }
         q("help", "도움말") { help() }
         q("info", "정보") { about() }
         col.addView(quick, lp(MATCH, WRAP))
@@ -422,6 +427,45 @@ class HomeActivity : Activity() {
         infoPage.addView(col)
     }
 
+    /** Lets the user erase what using the app has left behind, item by item. */
+    private fun clearTraces() {
+        val anno = Store.annoDir(this)
+        val snaps = Store.snapshotDir(this)
+        val imported = Store.importedDirs(this)
+        val cache = Store.cacheFiles(this)
+        val importedCount = imported.sumOf { Store.fileCount(it) - if (it.isDirectory) 0 else 1 }
+        val items = arrayOf(
+            "최근 열람 목록 (${Store.recents.size}개)",
+            "모든 도면의 주석과 측정 (도면 ${anno.listFiles()?.size ?: 0}개)",
+            "스냅샷 이미지 (${snaps.listFiles()?.size ?: 0}개, ${Fmt.size(Store.dirSize(snaps))})",
+            "DWG 변환 캐시 (${Fmt.size(cache.sumOf { it.length() })})",
+            "즐겨찾기 목록 (${Store.favorites.size}개)",
+            "받은 파일과 압축 해제한 파일 (${importedCount}개, ${Fmt.size(imported.sumOf { Store.dirSize(it) })})",
+            "설정 초기화 (색상, 배경, 단위, 스케일)",
+        )
+        val checked = booleanArrayOf(true, true, true, true, false, false, false)
+        AlertDialog.Builder(this).setTitle("사용 기록 지우기")
+            .setMultiChoiceItems(items, checked) { _, which, on -> checked[which] = on }
+            .setNegativeButton("취소", null)
+            .setPositiveButton("지우기") { _, _ ->
+                if (checked.none { it }) return@setPositiveButton
+                val names = items.filterIndexed { i, _ -> checked[i] }.joinToString("\n") { "• " + it.substringBefore(" (") }
+                AlertDialog.Builder(this).setTitle("정말 지울까요?").setMessage("$names\n\n지운 내용은 되돌릴 수 없습니다.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("지우기") { _, _ ->
+                        if (checked[0]) Store.clearRecents()
+                        if (checked[1]) anno.listFiles()?.forEach { it.delete() }
+                        if (checked[2]) Store.wipe(snaps)
+                        if (checked[3]) cache.forEach { it.delete() }
+                        if (checked[4]) Store.clearFavorites()
+                        if (checked[5]) imported.forEach { Store.wipe(it) }
+                        if (checked[6]) Store.resetSettings()
+                        toast("선택한 기록을 지웠습니다")
+                        refresh()
+                    }.show()
+            }.show()
+    }
+
     private fun requestAllFiles() {
         if (Build.VERSION.SDK_INT < 30) {
             requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE), 1); return
@@ -442,6 +486,9 @@ class HomeActivity : Activity() {
                 "• 이동/확대: 한 손가락으로 이동, 두 손가락으로 확대·축소, 두 번 탭하면 확대됩니다. 왼쪽 위 버튼은 전체 보기입니다.\n\n" +
                 "• 측정: 측정 → 도구 선택 후 점을 탭합니다. 가까운 끝점에 자동으로 스냅됩니다. 연속·영역은 ‘완료’를 눌러 마칩니다.\n\n" +
                 "• 주석: 그리기 도구로 표시를 남기면 파일별로 자동 저장됩니다. 주석을 탭하면 삭제할 수 있습니다.\n\n" +
+                "• 정밀 지정: 측정이나 그리기 도구에서 화면을 길게 누른 채 끌면 확대경이 나타나고, 손을 떼면 그 점이 지정됩니다.\n\n" +
+                "• 배경: 도면 위쪽의 반원 버튼을 누르면 검정, 흰색, 회색으로 바로 바뀝니다.\n\n" +
+                "• 기록 지우기: 내 정보 → 기록 지우기에서 최근 열람, 주석, 스냅샷, 변환 캐시 등을 골라 지웁니다.\n\n" +
                 "• 단위: 설정 → 표시 & 정밀도에서 도면 단위와 표시 단위를 고릅니다. 측정 → 스케일에서 축척(1:N)을 지정합니다."
         ).setPositiveButton("확인", null).show()
     }
