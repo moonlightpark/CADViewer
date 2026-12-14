@@ -563,6 +563,7 @@ class SnapMeasureTest {
         assertEquals(listOf("X1 500, Y2 600", "X1 2000, Y2 600", "X1 3500, Y2 600", "X2 500, Y2 600"), plan.labels(h, g, fmt))
         assertEquals(listOf("X2 500, Y1 2500", "X2 500, Y1 4000"), plan.labels(v, g, fmt))
         assertTrue(!plan.isAnchor("BALANCE")); assertTrue(!plan.isAnchor("ENTRANCE"))
+        assertTrue(plan.isAnchor("수직 행거")); assertTrue(plan.isAnchor("수직행거_A")); assertTrue(!plan.isAnchor("00.CABLE TRAY HANGER"))
         assertEquals(listOf("Y1에서 Y2 쪽으로: 2500, 4000"), plan.marks(v, g, fmt))
         // anchors on a reference line itself
         val on = plan.build(doubleArrayOf(1000.0, 6000.0, 8000.0, 6000.0), g)

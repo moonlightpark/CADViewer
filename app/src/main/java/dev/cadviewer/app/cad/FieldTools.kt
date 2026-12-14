@@ -50,6 +50,9 @@ object InkPlan {
 
     fun isAnchor(name: String): Boolean {
         val u = name.uppercase()
+        // a vertical hanger (수직 행거) is drawn where its anchor goes; spacing in the name varies
+        val tight = u.replace(" ", "").replace("_", "").replace("-", "")
+        if (tight.contains("수직행거") || tight.contains("VERTICALHANGER")) return true
         // rods hang from anchors, so their positions are marked the same way
         return ANCHOR.any { u.contains(it) } || Rods.isRod(name)
     }
