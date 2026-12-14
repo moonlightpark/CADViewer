@@ -1182,6 +1182,14 @@ class ViewerActivity : Activity(), CadView.Listener {
         var o = 0
         for (b in chosen) for (v in b.positions) pts[o++] = v.toDouble()
         val rows = plan.build(pts, sp.gridLines)
+        val outside = plan.outside(pts, sp.gridLines)
+        if (rows.isEmpty()) {
+            cad.inkRows = null; updateStrip()
+            AlertDialog.Builder(this).setTitle("먹줄 작업")
+                .setMessage("고른 기호 ${n}곳이 모두 X/Y 기준선이 있는 도면 범위 밖에 있어 먹줄을 만들 수 없습니다 (기호: ${chosen.joinToString(", ") { it.name }}).\n\n상세도나 단면도에 그려진 기호일 수 있습니다. 도구의 '수량 집계'에서 기호를 누르면 어디에 있는지 하나씩 볼 수 있습니다.")
+                .setPositiveButton("기호 선택") { _, _ -> pickInkSymbols(all, names) }.setNegativeButton("닫기", null).show()
+            return
+        }
         cad.inkRows = rows
         updateStrip()
         val list = ArrayList<Pair<String, () -> Unit>>()
@@ -1199,6 +1207,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         val capped = chosen.any { it.count > it.positions.size / 2 }
         val summary = "앙카 ${placed}곳을 먹줄 ${rows.size}개로 묶었습니다 (기호: ${chosen.joinToString(", ") { it.name }}).\n" +
             "레이저 레벨기를 기준선에 맞춘 뒤 띄움 거리만큼 옮기고, 그 선 위에서 적힌 거리마다 표시합니다. 항목을 누르면 그 줄의 앙카를 하나씩 찾아갑니다." +
+            (if (outside > 0) "\n기준선이 있는 도면 범위 밖의 ${outside}곳은 뺐습니다. 상세도나 단면도의 기호일 수 있습니다." else "") +
             (if (capped) "\n같은 기호가 2,000개를 넘어 일부만 포함했습니다." else "")
         listDialog("먹줄 작업표", summary, list, summary + "\n" + list.joinToString("\n") { it.first }, "기호 선택") { pickInkSymbols(all, names) }
     }

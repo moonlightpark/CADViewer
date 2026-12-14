@@ -62,9 +62,38 @@ object InkPlan {
      * horizontal and on a vertical line; it goes to whichever carries more points, so the anchors are
      * covered with as few laser set-ups as possible. Points with no reference line nearby are left out.
      */
+    /**
+     * The plan a point belongs to: the group of reference lines whose extent (plus a margin) contains it,
+     * the smallest one if several do; -1 when the point lies outside every gridded plan, as symbols in
+     * detail and section views do.
+     */
+    fun planOf(boxes: Array<FloatArray>, x: Double, y: Double): Int {
+        var best = -1
+        var bestArea = Double.MAX_VALUE
+        for ((i, b) in boxes.withIndex()) {
+            val w = (b[2] - b[0]).toDouble()
+            val h = (b[3] - b[1]).toDouble()
+            if (w <= 0 || h <= 0) continue
+            val m = 0.15 * maxOf(w, h)
+            if (x < b[0] - m || x > b[2] + m || y < b[1] - m || y > b[3] + m) continue
+            if (w * h < bestArea) {
+                bestArea = w * h; best = i
+            }
+        }
+        return best
+    }
+
+    /** How many of the points lie outside every gridded plan and are therefore left out by [build]. */
+    fun outside(pts: DoubleArray, lines: List<GridLine>): Int {
+        val boxes = GridLines.boxes(lines)
+        return (0 until pts.size / 2).count { planOf(boxes, pts[it * 2], pts[it * 2 + 1]) < 0 }
+    }
+
     fun build(pts: DoubleArray, lines: List<GridLine>): List<InkRow> {
         val n = pts.size / 2
         if (n == 0 || lines.isEmpty()) return emptyList()
+        val boxes = GridLines.boxes(lines)
+        val byPlan = lines.groupBy { it.group }
         val index = java.util.IdentityHashMap<GridLine, Int>()
         for ((i, l) in lines.withIndex()) index[l] = i
         // offsets within about a thousandth of a grid bay count as the same line
@@ -74,7 +103,9 @@ object InkPlan {
         val keys = arrayOfNulls<String>(n * 2)
         val sizes = HashMap<String, Int>()
         for (i in 0 until n) for (k in 0..1) {
-            val g = GridLocator.nearest(lines, k == 1, pts[i * 2], pts[i * 2 + 1]) ?: continue
+            // measure only against the grid of the plan the point is in
+            val own = byPlan[planOf(boxes, pts[i * 2], pts[i * 2 + 1])] ?: continue
+            val g = GridLocator.nearest(own, k == 1, pts[i * 2], pts[i * 2 + 1]) ?: continue
             refs[i * 2 + k] = g
             val key = "$k/${index[g.line]}/${Math.round(g.offset / tol)}"
             keys[i * 2 + k] = key
@@ -108,7 +139,7 @@ object InkPlan {
 
     /** Reference lines crossing [row], nearest plan first, sorted along the row. */
     private fun crossing(row: InkRow, lines: List<GridLine>): List<GridLine> {
-        val all = lines.filter { it.vertical != row.vertical }
+        val all = lines.filter { it.vertical != row.vertical && it.group == row.base.group }
         val covering = all.filter {
             val margin = (it.to - it.from) * 0.1
             row.pos >= it.from - margin && row.pos <= it.to + margin

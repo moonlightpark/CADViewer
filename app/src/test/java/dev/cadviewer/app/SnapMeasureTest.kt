@@ -572,6 +572,10 @@ class SnapMeasureTest {
         assertEquals(listOf("X1에서 X2 쪽으로: 1000", "X2 선 위"), plan.marks(on[0], g, fmt))
         assertTrue(plan.isAnchor("ANCHOR6")); assertTrue(plan.isAnchor("M12 앙카")); assertTrue(!plan.isAnchor("TRAY HANGER"))
         assertTrue(plan.build(pts, emptyList()).isEmpty())
+        // a symbol far outside the gridded plan (a detail view) is left out, not measured from a distant grid
+        val far = doubleArrayOf(500.0, 6600.0, 2000.0, 6600.0, 500000.0, 6600.0, 3000.0, 900000.0)
+        assertEquals(2, plan.outside(far, g))
+        assertEquals(2, plan.build(far, g).sumOf { it.count })
     }
 
     @Test
@@ -601,5 +605,36 @@ class SnapMeasureTest {
         assertEquals(3, r.plan(1000.0, 7, 3000.0)!!.bars)
         assertTrue(r.plan(3500.0, 2, 3000.0) == null)
         assertTrue(dev.cadviewer.app.cad.Advisor.text("전산볼트 M10")!!.contains("전산볼트"))
+    }
+
+    @Test
+    fun intersectionLabelsGiveBothLines() {
+        val sp = Space("m")
+        // a 4 x 3 grid labelled only at the crossings, plus a second copy of the plan far to the right
+        for (ox in doubleArrayOf(0.0, 400000.0)) for (i in 1..4) for (j in 1..3) label(sp, "X$i/Y$j", ox + (i - 1) * 6000.0, (j - 1) * 5000.0)
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        assertEquals(14, g.size)                       // (4 + 3) lines in each plan
+        val x2 = g.filter { it.name == "X2" }.sortedBy { it.pos }
+        assertEquals(2, x2.size); assertTrue(x2.all { it.vertical })
+        assertEquals(6000.0, x2[0].pos, 1.0); assertEquals(406000.0, x2[1].pos, 1.0)
+        assertEquals(-2500.0, x2[0].from, 1.0); assertEquals(12500.0, x2[0].to, 1.0)
+        val y3 = g.filter { it.name == "Y3" }
+        assertTrue(y3.all { !it.vertical && Math.abs(it.pos - 10000.0) < 1.0 })
+        assertEquals(2, g.map { it.group }.distinct().size)
+        // the same name written three times down a column is one line labelled again, not three lines
+        val rep = Space("m")
+        for (i in 1..4) for (y in doubleArrayOf(-9000.0, 1000.0, 9000.0)) label(rep, "Y$i", (i - 1) * 6000.0, y)
+        val rg = dev.cadviewer.app.cad.GridLines.find(rep)
+        assertEquals(4, rg.size); assertTrue(rg.all { it.vertical })
+        // the same with text so tall that neighbouring columns fall within the level tolerance
+        val tall = Space("m")
+        for (i in 1..8) for (y in doubleArrayOf(-90000.0, 1000.0, 65000.0)) label(tall, "Y$i", (i - 1) * 6500.0, y, 6000.0)
+        val tg = dev.cadviewer.app.cad.GridLines.find(tall)
+        assertTrue(tg.isNotEmpty()); assertTrue(tg.all { it.vertical })
+        // an anchor is measured in its own plan
+        val rows = dev.cadviewer.app.cad.InkPlan.build(doubleArrayOf(407500.0, 5600.0, 409000.0, 5600.0), g)
+        assertEquals(1, rows.size)
+        assertEquals("Y2에서 Y3 쪽으로 600 띄운 가로선", dev.cadviewer.app.cad.InkPlan.title(rows[0]) { Math.round(it).toString() })
+        assertEquals(listOf("X2에서 X3 쪽으로: 1500, 3000"), dev.cadviewer.app.cad.InkPlan.marks(rows[0], g) { Math.round(it).toString() })
     }
 }

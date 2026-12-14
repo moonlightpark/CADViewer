@@ -20,9 +20,12 @@ class GridLine(val name: String, val vertical: Boolean, val pos: Double, val fro
 /** Finds rows and columns of X/Y grid labels in a drawing and turns them into reference lines. */
 object GridLines {
     private val LABEL = Regex("^([XY])\\s*[-_.]?\\s*(\\d{1,3})([A-Z']?)$")
+    /** an intersection label naming both lines, e.g. "X17/Y22" */
+    private val PAIR = Regex("^([XY])\\s*[-_.]?\\s*(\\d{1,3})([A-Z']?)\\s*[/,]\\s*([XY])\\s*[-_.]?\\s*(\\d{1,3})([A-Z']?)$")
     private const val MAX_LINES = 3000
 
-    private class Label(val family: Char, val name: String, val x: Double, val y: Double, val h: Double)
+    /** [other] is the second name of an intersection label ("Y22" for the X17 half of "X17/Y22"), else empty */
+    private class Label(val family: Char, val name: String, val x: Double, val y: Double, val h: Double, val other: String = "")
 
     /** Labels of one family lying on a common line. [alongX] rows are horizontal and yield vertical grid lines. */
     private class Cluster(val family: Char, val alongX: Boolean, val items: List<Label>) {
@@ -35,12 +38,21 @@ object GridLines {
 
     fun find(sp: Space): List<GridLine> {
         val labels = ArrayList<Label>()
+        val pairs = ArrayList<Label>()
         for (t in sp.texts) {
             if (t.lines.size != 1) continue
-            val m = LABEL.matchEntire(t.lines[0].trim().uppercase()) ?: continue
+            val raw = t.lines[0].trim().uppercase()
+            PAIR.matchEntire(raw)?.let { pm ->
+                val v = pm.groupValues
+                if (v[1] != v[4]) {
+                    pairs.add(Label(v[1][0], v[1] + v[2] + v[3], t.x.toDouble(), t.y.toDouble(), t.h.toDouble(), v[4] + v[5] + v[6]))
+                    pairs.add(Label(v[4][0], v[4] + v[5] + v[6], t.x.toDouble(), t.y.toDouble(), t.h.toDouble(), v[1] + v[2] + v[3]))
+                }
+            }
+            val m = LABEL.matchEntire(raw) ?: continue
             labels.add(Label(m.groupValues[1][0], m.groupValues[1] + m.groupValues[2] + m.groupValues[3], t.x.toDouble(), t.y.toDouble(), t.h.toDouble()))
         }
-        if (labels.size < 2) return emptyList()
+        if (labels.size < 2 && pairs.size < 2) return emptyList()
 
         val clusters = ArrayList<Cluster>()
         for (family in charArrayOf('X', 'Y')) {
@@ -61,9 +73,59 @@ object GridLines {
             val (a, b) = span(c, clusters)
             for (l in c.items) out.add(GridLine(l.name, c.alongX, if (c.alongX) l.x else l.y, a, b).also { it.row = ci })
         }
+        var rowCount = clusters.size
+        for (l in pairLines(pairs)) {
+            l.row = rowCount++; out.add(l)
+        }
         val links = ArrayList<Int>()
         val merged = merge(out, links).take(MAX_LINES).sortedWith(compareBy({ it.vertical }, { it.pos }))
-        return assignGroups(merged, clusters.size, links)
+        return assignGroups(merged, rowCount, links)
+    }
+
+    /**
+     * Lines from intersection labels such as "X17/Y22". Every label is a point on two lines; the labels that
+     * share a name and line up (X17/Y22, X17/Y23, …) trace that line. Copies of a plan further along the
+     * same line are told apart by the jump in spacing.
+     */
+    private fun pairLines(pairs: List<Label>): List<GridLine> {
+        val out = ArrayList<GridLine>()
+        for ((name, pts) in pairs.groupBy { it.name }) {
+            for (vertical in booleanArrayOf(true, false)) {
+                // a vertical line: same x, spread along y
+                val sorted = pts.sortedBy { if (vertical) it.x else it.y }
+                var start = 0
+                for (i in 1..sorted.size) {
+                    val split = i == sorted.size || run {
+                        val p = sorted[i - 1]
+                        val q = sorted[i]
+                        abs((if (vertical) q.x - p.x else q.y - p.y)) > 1.2 * max(p.h, q.h)
+                    }
+                    if (!split) continue
+                    val band = sorted.subList(start, i).sortedBy { if (vertical) it.y else it.x }.distinctBy { Math.round((if (vertical) it.y else it.x) / max(it.h, 1e-9)) }
+                    start = i
+                    if (band.size < 2) continue
+                    val gaps = (1 until band.size).map { k -> if (vertical) band[k].y - band[k - 1].y else band[k].x - band[k - 1].x }
+                    val typical = gaps.sorted()[gaps.size / 2]
+                    var s = 0
+                    for (k in 1..band.size) {
+                        val cut = k == band.size || gaps[k - 1] > max(typical * 4, band[k].h * 4)
+                        if (!cut) continue
+                        val part = band.subList(s, k)
+                        s = k
+                        if (part.size < 2) continue
+                        // along a real line the crossing name changes; the same label twice is two copies of a plan
+                        if (part.map { it.other }.distinct().size < 2) continue
+                        val pos = part.map { if (vertical) it.x else it.y }.average()
+                        val a = if (vertical) part.first().y else part.first().x
+                        val b = if (vertical) part.last().y else part.last().x
+                        // reach half a bay past the outermost labels
+                        val ext = (b - a) / (part.size - 1) / 2
+                        if (b - a > 4 * part.maxOf { it.h }) out.add(GridLine(name, vertical, pos, a - ext, b + ext))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /**
@@ -150,7 +212,11 @@ object GridLines {
                 if (part.size < 2) continue
                 val h = part.maxOf { it.h }
                 val extent = if (alongX) part.last().x - part.first().x else part.last().y - part.first().y
-                if (extent > 4 * h) out.add(Cluster(family, alongX, ArrayList(part)))
+                // a row of labels names different lines; one name repeated down a column is the same line labelled again
+                // labels of one row sit at different places along it; several at the same place means tall text
+                // has chained a block of rows together across the line direction
+                val stacked = (1 until part.size).any { k -> (if (alongX) part[k].x - part[k - 1].x else part[k].y - part[k - 1].y) < 0.5 * h }
+                if (extent > 4 * h && !stacked && part.map { it.name }.distinct().size >= 2) out.add(Cluster(family, alongX, ArrayList(part)))
             }
         }
         return out
