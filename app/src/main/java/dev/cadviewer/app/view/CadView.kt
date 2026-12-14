@@ -57,6 +57,12 @@ class CadView(context: Context) : View(context) {
     private var cy = 0.0
     private var scale = 1.0
 
+    /** True while the view still shows the fit-to-screen framing; a resize then fits again. */
+    private var fitted = false
+
+    /** Height at the top of the view covered by an overlaid tool bar; fitting keeps the drawing below it. */
+    var topInset = 0
+
     val annos = ArrayList<Anno>()
     var tool: String? = null
         private set
@@ -139,15 +145,18 @@ class CadView(context: Context) : View(context) {
         } else {
             val w = max((sp.maxX - sp.minX).toDouble(), 1e-9)
             val h = max((sp.maxY - sp.minY).toDouble(), 1e-9)
-            scale = min(width / w, height / h) * 0.92
+            val inset = topInset.coerceIn(0, height / 2)
+            scale = min(width / w, (height - inset) / h) * 0.92
             cx = (sp.minX + sp.maxX) / 2.0
-            cy = (sp.minY + sp.maxY) / 2.0
+            cy = (sp.minY + sp.maxY) / 2.0 + inset / (2 * scale)
         }
+        fitted = true
         redraw()
     }
 
     fun zoomToText(t: TextItem) {
         highlight = t
+        fitted = false
         scale = (22 * density / max(t.h, 1e-6f)).toDouble().coerceAtMost(scale * 1e4)
         cx = t.x.toDouble(); cy = t.y.toDouble()
         redraw()
@@ -478,7 +487,8 @@ class CadView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (oldw == 0 && drawing != null) zoomExtents() else redraw()
+        // rotating the screen refits a drawing that was shown whole, and keeps a zoomed-in view where it was
+        if ((oldw == 0 || fitted) && drawing != null) zoomExtents() else redraw()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1228,6 +1238,7 @@ class CadView(context: Context) : View(context) {
 
     /** Pan/zoom changed: snap marker positions are stale. */
     private fun redrawView() {
+        fitted = false
         snapX = Float.NaN
         invalidate()
     }

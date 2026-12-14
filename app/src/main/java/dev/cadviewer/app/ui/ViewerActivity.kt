@@ -55,6 +55,7 @@ class ViewerActivity : Activity(), CadView.Listener {
     private lateinit var bottomBar: View
     private lateinit var fullExit: View
     private var fullscreen = false
+    private lateinit var canvasFrame: FrameLayout
     private val toolbarButtons = HashMap<String, LinearLayout>()
     private var openPanel: String? = null
     private var drawing: Drawing? = null
@@ -82,7 +83,9 @@ class ViewerActivity : Activity(), CadView.Listener {
 
         // canvas + overlays
         val frame = FrameLayout(this)
+        canvasFrame = frame
         cad = CadView(this).also { it.listener = this }
+        cad.topInset = dp(48)
         frame.addView(cad, FrameLayout.LayoutParams(MATCH, MATCH))
 
         val overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -95,6 +98,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         }
         sub.addView(lwButton)
         sub.addView(icon("contrast", 0xFFB8BCC0.toInt(), 46, 9) { cycleBackground() })
+        sub.addView(icon("rotate", 0xFFB8BCC0.toInt(), 46, 9) { toggleOrientation() })
         sub.addView(View(this), lp(0, 1, 1f))
         sub.addView(icon("pages", 0xFF4FA3E8.toInt(), 46, 8) { switchDrawing() })
         overlay.addView(sub, lp(MATCH, dp(48)))
@@ -107,10 +111,12 @@ class ViewerActivity : Activity(), CadView.Listener {
         overlay.addView(strip, lp(MATCH, dp(46)))
         frame.addView(overlay, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
-        fullExit = icon("collapse", Color.WHITE, 46, 10) { setFullscreen(false) }.apply {
+        fullExit = LinearLayout(this).apply {
             background = rounded(0x99202428.toInt(), dp(23f)); visibility = View.GONE
+            addView(icon("collapse", Color.WHITE, 46, 10) { setFullscreen(false) })
+            addView(icon("rotate", Color.WHITE, 46, 10) { toggleOrientation() })
         }
-        frame.addView(fullExit, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(34), 0, 0) })
+        frame.addView(fullExit, FrameLayout.LayoutParams(WRAP, dp(46), Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(34), 0, 0) })
 
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; isClickable = true }
         frame.addView(panel, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
@@ -143,6 +149,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         topBar = top; subBar = sub; bottomBar = bar
         setContentView(root)
         window.statusBarColor = white
+        applyOrientationLayout()
         updateLw()
         load()
     }
@@ -160,11 +167,9 @@ class ViewerActivity : Activity(), CadView.Listener {
         val v = if (on) View.GONE else View.VISIBLE
         topBar.visibility = v; subBar.visibility = v; bottomBar.visibility = v
         fullExit.visibility = if (on) View.VISIBLE else View.GONE
+        cad.topInset = if (on) 0 else dp(48)
         if (!on) updateStrip() else strip.visibility = View.GONE
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = if (on) {
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-        } else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        applySystemUi()
         // fit once the canvas has its new size
         cad.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
             override fun onGlobalLayout() {
@@ -174,6 +179,54 @@ class ViewerActivity : Activity(), CadView.Listener {
         })
         cad.requestLayout()
         if (on) toast("전체 화면 보기입니다. 왼쪽 위 버튼이나 뒤로 키로 돌아갑니다")
+    }
+
+    private fun isLandscape() = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    /** System bars are hidden in full-screen view, and the status bar also in landscape where height is scarce. */
+    private fun applySystemUi() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = when {
+            fullscreen -> View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            isLandscape() -> View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN
+            else -> View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+    }
+
+    /** Landscape leaves little height, so the title bar and tool bar are made slimmer there. */
+    private fun applyOrientationLayout() {
+        val land = isLandscape()
+        topBar.layoutParams = topBar.layoutParams.apply { height = dp(if (land) 44 else 54) }
+        bottomBar.layoutParams = bottomBar.layoutParams.apply { height = dp(if (land) 60 else 72) }
+        applySystemUi()
+    }
+
+    /**
+     * Switches between portrait and landscape from inside the app, so it works even when the phone's
+     * auto-rotate is off. Landscape follows the sensor between its two directions.
+     */
+    private fun toggleOrientation() {
+        requestedOrientation = if (isLandscape()) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientationLayout()
+        // panels are sized against the canvas height, which has just changed
+        canvasFrame.post {
+            when (openPanel) {
+                "settings" -> showSettings(0)
+                "layerList" -> showLayerList()
+                "layout" -> showLayouts()
+            }
+        }
+    }
+
+    /** Tallest a pop-up panel may be: its preferred height, but never more than the canvas can show. */
+    private fun panelMax(preferredDp: Int): Int {
+        val available = canvasFrame.height - dp(8)
+        return if (available > 0) minOf(dp(preferredDp), available) else dp(preferredDp)
     }
 
     /** One tap switches the canvas background: black, white, grey. */
@@ -389,7 +442,7 @@ class ViewerActivity : Activity(), CadView.Listener {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fill(list)
         val scroll = object : ScrollView(this) {
-            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(dp(maxDp), MeasureSpec.AT_MOST))
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(panelMax(maxDp + 30) - dp(30), MeasureSpec.AT_MOST))
         }
         scroll.setBackgroundColor(0xFF3A3C3E.toInt())
         scroll.addView(list)
@@ -521,7 +574,7 @@ class ViewerActivity : Activity(), CadView.Listener {
             section("도면 색상")
             box.addView(radios(listOf("원본 색상", "검정색/흰색"), if (Store.mono) 1 else 0) { Store.mono = it == 1 }.apply { pad(10, 6, 0, 0) })
             section("글꼴")
-            box.addView(radios(listOf("Noto Sans KR (기본)", "기기 글꼴"), Store.fontMode) { Store.fontMode = it }.apply { pad(10, 6, 0, 0) })
+            box.addView(radios(listOf("Noto Sans KR", "기기 글꼴"), Store.fontMode) { Store.fontMode = it }.apply { pad(10, 6, 0, 0) })
         } else {
             fun rowOf(caption: String, v: View) = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; pad(6, 4, 6, 4)
@@ -541,7 +594,7 @@ class ViewerActivity : Activity(), CadView.Listener {
             card("좌표", listOf("없음", "mm", "m"), Store.coordUnit, { Store.coordUnit = it }, Store.coordPrec, { Store.coordPrec = it })
         }
         val scroll = object : ScrollView(this) {
-            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(dp(560), MeasureSpec.AT_MOST))
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(panelMax(560), MeasureSpec.AT_MOST))
         }
         scroll.addView(box)
         panel.addView(scroll, lp(MATCH, WRAP).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })

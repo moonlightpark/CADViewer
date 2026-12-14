@@ -115,6 +115,17 @@ class PdfActivity : Activity() {
             invalidate()
         }
 
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            // rotation: fit the page to the new shape
+            bmp?.let { b ->
+                base = minOf(w.toFloat() / b.width, h.toFloat() / b.height)
+                zoom = 1f
+                tx = (w - b.width * base) / 2
+                ty = (h - b.height * base) / 2
+            }
+        }
+
         private fun clamp() {
             val b = bmp ?: return
             val w = b.width * base * zoom

@@ -62,12 +62,14 @@ class HomeActivity : Activity() {
         tabBar = LinearLayout(this).apply { background = rounded(Color.WHITE, dp(5f), 0xFF555555.toInt(), dp(1)); pad(1, 1, 1, 1) }
         tabViews = listOf("최근 열람", "즐겨찾기", "모든 파일").mapIndexed { i, s ->
             label(s, 17f, TEXT_DARK).apply {
-                gravity = Gravity.CENTER; pad(18, 7, 18, 7)
+                // equal-width tabs on one line; the text shrinks instead of wrapping when the system font is enlarged
+                gravity = Gravity.CENTER; pad(4, 7, 4, 7); maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(10, 17, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 setOnClickListener { tab = i; if (i == 2) dir = root; refresh() }
-                tabBar.addView(this)
+                tabBar.addView(this, lp(0, dp(38), 1f))
             }
         }
-        head.addView(tabBar, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        head.addView(tabBar, FrameLayout.LayoutParams(dp(300), WRAP, Gravity.CENTER))
         titleBar = label("내 정보", 19f, TEXT_DARK).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         head.addView(titleBar, FrameLayout.LayoutParams(MATCH, MATCH))
         rootView.addView(head, lp(MATCH, dp(62)))
@@ -282,12 +284,22 @@ class HomeActivity : Activity() {
     }
 
     private fun importAndOpen(uri: Uri) {
+        toast("파일을 가져오는 중…")
         Thread {
             val f = Store.importUri(this, uri)
             runOnUiThread {
                 if (f == null) toast("파일을 가져오지 못했습니다")
-                else if (f.extension.lowercase() !in exts) toast("지원하지 않는 파일 형식입니다: ${f.name}")
-                else open(f)
+                else if (f.extension.lowercase() !in exts) {
+                    toast("지원하지 않는 파일 형식입니다: ${f.name}")
+                    if (f.parentFile?.name == "받은 파일") f.delete()
+                } else {
+                    // Record the file as soon as it has been copied in. Recording it only once the drawing had
+                    // finished loading meant a slow or failed open left no trace of the imported file.
+                    if (!f.isDirectory && !f.extension.equals("zip", true)) Store.addRecent(f.absolutePath)
+                    page = 0; tab = 0
+                    refresh()
+                    open(f)
+                }
             }
         }.start()
     }
