@@ -128,6 +128,12 @@ class Space(val name: String) {
     val arcs = ArrayList<ArcInfo>()
     val viewports = ArrayList<ViewportRef>()
 
+    /** reference lines derived from X/Y grid labels, ordered by position within each direction */
+    var gridLines: List<GridLine> = emptyList()
+
+    /** use counts of named blocks (symbols such as hangers, anchors, brackets), keyed by display name */
+    val blockStats = HashMap<String, BlockStat>()
+
     var minX = Float.MAX_VALUE
     var minY = Float.MAX_VALUE
     var maxX = -Float.MAX_VALUE
@@ -215,6 +221,8 @@ class Drawing {
     var hlLayers = 0
     var hlBlocks = 0
     var hlTexts = 0
+    /** names of the block definitions that matched, for the drawing-info screen and diagnostics */
+    val hlBlockNames = ArrayList<String>()
     val model: Space get() = spaces[0]
 }
 

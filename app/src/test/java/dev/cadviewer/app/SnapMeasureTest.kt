@@ -264,6 +264,181 @@ class SnapMeasureTest {
         assertEquals(EXACT_LIMIT + 1, sp.segmentCount)
     }
 
+    // ------------------------------------------------------------------ grid reference lines
+
+    private fun label(sp: Space, text: String, x: Double, y: Double, h: Double = 300.0) {
+        sp.texts.add(dev.cadviewer.app.cad.TextItem(0, 0, x.toFloat(), y.toFloat(), h.toFloat(), 0f, listOf(text), 1, 2, 1f))
+    }
+
+    @Test
+    fun gridLinesFromLabelsOnBothSides() {
+        val sp = Space("m")
+        for (i in 1..5) {
+            label(sp, "X$i", (i - 1) * 6000.0, -1000.0); label(sp, "X$i", (i - 1) * 6000.0, 16000.0)
+        }
+        for (j in 1..4) label(sp, "Y$j", -1000.0, (j - 1) * 5000.0)
+        label(sp, "X-RAY ROOM", 3000.0, 8000.0); label(sp, "6000", 3000.0, -500.0)   // not grid labels
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        val v = g.filter { it.vertical }
+        val h = g.filter { !it.vertical }
+        assertEquals(listOf("X1", "X2", "X3", "X4", "X5"), v.map { it.name })
+        assertEquals(listOf(0.0, 6000.0, 12000.0, 18000.0, 24000.0), v.map { it.pos })
+        for (l in v) {
+            assertEquals(-1000.0, l.from, 1e-6); assertEquals(16000.0, l.to, 1e-6)
+        }
+        assertEquals(listOf("Y1", "Y2", "Y3", "Y4"), h.map { it.name })
+        // Y labels sit on one side only: their lines reach across the X rows
+        for (l in h) {
+            assertEquals(-1000.0, l.from, 1e-6); assertEquals(24000.0, l.to, 1e-6)
+        }
+    }
+
+    @Test
+    fun separatePlansKeepSeparateGridLines() {
+        val sp = Space("m")
+        // two plans drawn side by side, each with its own X1..X3 on the same level
+        for (i in 1..3) {
+            label(sp, "X$i", (i - 1) * 5000.0, 0.0); label(sp, "X$i", 200000 + (i - 1) * 5000.0, 0.0)
+        }
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        assertEquals(6, g.size)
+        assertTrue(g.all { it.vertical && it.to - it.from <= 10000.0 + 1e-6 })
+        assertEquals(2, g.count { it.name == "X1" })
+    }
+
+    @Test
+    fun loneLabelsAndOtherTextGiveNoGridLines() {
+        val sp = Space("m")
+        label(sp, "X1", 0.0, 0.0); label(sp, "Y1", 5000.0, 9000.0); label(sp, "XL-200", 100.0, 0.0); label(sp, "Y", 0.0, 300.0)
+        assertTrue(dev.cadviewer.app.cad.GridLines.find(sp).isEmpty())
+    }
+
+    // ------------------------------------------------------------------ field-work tools
+
+    @Test
+    fun positionRelativeToGridLines() {
+        val sp = Space("m")
+        for (i in 1..5) {
+            label(sp, "X$i", (i - 1) * 6000.0, -1000.0); label(sp, "X$i", (i - 1) * 6000.0, 16000.0)
+        }
+        for (j in 1..4) label(sp, "Y$j", -1000.0, (j - 1) * 5000.0)
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        // a point 1250 right of X2 and 800 above Y3
+        val v = dev.cadviewer.app.cad.GridLocator.nearest(g, true, 7250.0, 10800.0)!!
+        val h = dev.cadviewer.app.cad.GridLocator.nearest(g, false, 7250.0, 10800.0)!!
+        assertEquals("X2", v.line.name); assertEquals(1250.0, v.offset, 1e-9)
+        assertEquals("X3", v.other!!.name); assertEquals(-4750.0, v.otherOffset, 1e-9)
+        assertEquals("Y3", h.line.name); assertEquals(800.0, h.offset, 1e-9)
+        assertEquals("Y4", h.other!!.name); assertEquals(-4200.0, h.otherOffset, 1e-9)
+        // left of the first line: nothing on the far side
+        val edge = dev.cadviewer.app.cad.GridLocator.nearest(g, true, -300.0, 5000.0)!!
+        assertEquals("X1", edge.line.name); assertEquals(-300.0, edge.offset, 1e-9); assertNull(edge.other)
+        assertNull(dev.cadviewer.app.cad.GridLocator.nearest(emptyList(), true, 0.0, 0.0))
+    }
+
+    @Test
+    fun gridPositionPrefersThePlanThePointIsIn() {
+        val sp = Space("m")
+        for (i in 1..3) {
+            label(sp, "X$i", (i - 1) * 5000.0, 0.0); label(sp, "X$i", (i - 1) * 5000.0, 20000.0)
+            label(sp, "X$i", 3000 + (i - 1) * 5000.0, 100000.0); label(sp, "X$i", 3000 + (i - 1) * 5000.0, 120000.0)
+        }
+        val g = dev.cadviewer.app.cad.GridLines.find(sp)
+        // x = 3100 is right on the upper plan's X1, but the point lies inside the lower plan
+        val v = dev.cadviewer.app.cad.GridLocator.nearest(g, true, 3100.0, 10000.0)!!
+        assertEquals("X2", v.line.name); assertEquals(-1900.0, v.offset, 1e-9)
+    }
+
+    @Test
+    fun trayLabelsAreParsedAndGrouped() {
+        val t = dev.cadviewer.app.cad.TrayLabels
+        t.parse("LV-4 TRAY 1000W FL.4500")!!.let { assertEquals("LV-4 TRAY", it.name); assertEquals(1000, it.width); assertEquals(4500, it.level); assertEquals("", it.note) }
+        t.parse("LV-10 TRAY 1000W FL.5200(PH-2)")!!.let { assertEquals(5200, it.level); assertEquals("(PH-2)", it.note) }
+        t.parse("CONT. TRAY 300W FL.3600")!!.let { assertEquals("CONT. TRAY", it.name); assertEquals(300, it.width) }
+        t.parse("LV-11 1000W FL.+11650(PH-2)")!!.let { assertEquals("LV-11", it.name); assertEquals(11650, it.level) }
+        t.parse("MV-EMCY DUCT 300W FL.9300")!!.let { assertEquals("MV-EMCY DUCT", it.name) }
+        t.parse("grdg tray 600w fl.6,300")!!.let { assertEquals(600, it.width); assertEquals(6300, it.level) }
+        for (s in listOf("6/10kV FCV 1Cx400sq", "발판 FL.3,800", "(LV-10) 200x1100, BOO.FL+5,150", "1,100", "앙카작업", "LV-4 TRAY")) assertNull(s, t.parse(s))
+
+        val sp = Space("m")
+        label(sp, "LV-10 TRAY 1000W FL.5200", 0.0, 0.0); label(sp, "LV-4 TRAY 1000W FL.4500", 10.0, 0.0)
+        label(sp, "LV-4 TRAY 1000W FL.4500", 20.0, 0.0); label(sp, "LV-4 TRAY 600W FL.4500", 30.0, 0.0); label(sp, "일반 문자", 40.0, 0.0)
+        val found = t.find(sp.texts)
+        assertEquals(listOf("LV-4 TRAY 600W FL.4500", "LV-4 TRAY 1000W FL.4500", "LV-10 TRAY 1000W FL.5200"), found.map { it.title })
+        assertEquals(listOf(1, 2, 1), found.map { it.items.size })
+    }
+
+    @Test
+    fun equalSpacingMarksFollowThePath() {
+        val p = dev.cadviewer.app.cad.Pitch
+        // 4000 along X, then 2500 up: total 6500
+        val path = doubleArrayOf(0.0, 0.0, 4000.0, 0.0, 4000.0, 2500.0)
+        assertEquals(6500.0, p.length(path), 1e-9)
+        val m = p.marks(path, 1500.0)
+        assertEquals(5, m.size / 2)                       // at 0, 1500, 3000, 4500, 6000
+        assertEquals(listOf(0.0, 0.0, 1500.0, 0.0, 3000.0, 0.0, 4000.0, 500.0, 4000.0, 2000.0), m.toList())
+        // a spacing that divides the length exactly ends on the last point
+        val exact = p.marks(doubleArrayOf(0.0, 0.0, 6000.0, 0.0), 1500.0)
+        assertEquals(5, exact.size / 2); assertEquals(6000.0, exact[8], 1e-9)
+        assertEquals(0, p.marks(path, 0.0).size)
+        assertEquals(1, p.marks(path, 10000.0).size / 2)
+    }
+
+    @Test
+    fun blockUsesAreCountedByDisplayName() {
+        val block = "0\nBLOCK\n8\n0\n2\nXREF-A\$0\$ANCHOR6\n70\n0\n10\n0\n20\n0\n" + line(0.0, 0.0, 10.0, 0.0) + "0\nENDBLK\n8\n0\n" +
+            "0\nBLOCK\n8\n0\n2\nHANGER SET\n70\n0\n10\n0\n20\n0\n" +
+            "0\nINSERT\n8\n0\n2\nXREF-A\$0\$ANCHOR6\n10\n0\n20\n0\n0\nINSERT\n8\n0\n2\nXREF-A\$0\$ANCHOR6\n10\n50\n20\n0\n" + "0\nENDBLK\n8\n0\n"
+        val d = dxf((0 until 3).joinToString("") { "0\nINSERT\n8\n0\n2\nHANGER SET\n10\n${it * 1000}\n20\n0\n" } +
+            "0\nINSERT\n8\n0\n2\nXREF-A\$0\$ANCHOR6\n10\n9000\n20\n0\n", block)
+        val st = d.model.blockStats
+        assertEquals(3, st["HANGER SET"]!!.count)
+        assertEquals(7, st["ANCHOR6"]!!.count)            // two per hanger set, plus one on its own
+        assertEquals(3, st["HANGER SET"]!!.positions.size / 2)
+    }
+
+    @Test
+    fun cutPlanUsesWholeBarsThenPacksOffcuts() {
+        val c = dev.cadviewer.app.cad.CutPlan
+        // 7,400 and 4,100 from 3,000 stock: 2 + 1 whole bars, pieces 1,400 and 1,100 share one bar
+        val r = c.plan(listOf(7400.0, 4100.0), 3000.0)
+        assertEquals(3, r.fullBars)
+        assertEquals(1, r.cutBars.size)
+        assertEquals(listOf(1400.0, 1100.0), r.cutBars[0].pieces)
+        assertEquals(500.0, r.cutBars[0].rest, 1e-9)
+        assertEquals(4, r.bars); assertEquals(11500.0, r.total, 1e-9); assertEquals(500.0, r.waste, 1e-9)
+        // exact multiples need no cutting
+        val exact = c.plan(listOf(6000.0, 3000.0), 3000.0)
+        assertEquals(3, exact.fullBars); assertTrue(exact.cutBars.isEmpty())
+        // pieces that cannot share a bar each take their own
+        val two = c.plan(listOf(2000.0, 1800.0, 900.0), 3000.0)
+        assertEquals(0, two.fullBars); assertEquals(2, two.cutBars.size)
+        assertEquals(listOf(2000.0, 900.0), two.cutBars[0].pieces); assertEquals(listOf(1800.0), two.cutBars[1].pieces)
+        assertEquals(0, c.plan(emptyList(), 3000.0).bars)
+        assertEquals(0, c.plan(listOf(500.0), 0.0).bars)
+    }
+
+    @Test
+    fun adviceExplainsCommonDrawingContent() {
+        val a = dev.cadviewer.app.cad.Advisor
+        a.text("LV-4 TRAY 1000W FL.4500")!!.let { assertTrue(it, it.contains("저압") && it.contains("1,000") && it.contains("4,500")) }
+        a.text("MV-EMCY DUCT 300W FL.9300")!!.let { assertTrue(it, it.contains("고압") && it.contains("덕트")) }
+        assertTrue(a.text("X12")!!.contains("기준선"))
+        a.text("6/10kV FCV 1Cx400sq")!!.let { assertTrue(it, it.contains("6/10") && it.contains("400") && it.contains("1심")) }
+        assertTrue(a.text("보 앙카작업")!!.contains("앙카"))
+        assertTrue(a.text("3단")!!.contains("3개 층"))
+        assertTrue(a.text("6500")!!.contains("치수"))
+        assertNull(a.text("이 동 석"))
+        assertTrue(a.layer("Y1_PH-1 PLAN 2층 케이블 트레이\$0\$[전기]TRAY_LV11").let { it.contains("[전기]TRAY_LV11") && it.contains("저압") && it.contains("트레이") })
+        assertTrue(a.layer("Y1_PH2 2F PLAN|Y1_PIPE_PH1").contains("배관"))
+        assertTrue(a.layer("XYZ-123").contains("알 수 없습니다"))
+        assertEquals("통신(TEL)", a.system("TEL HI-TEC"))
+        assertNull(a.system("HI-TEC"))
+        assertEquals("은", a.josa("서포트선", "은", "는")); assertEquals("는", a.josa("LV-4 TRAY", "은", "는"))
+        assertEquals("는", a.josa("X2", "은", "는")); assertEquals("은", a.josa("X3", "은", "는"))
+        assertEquals("를", a.josa("케이블 트레이", "을", "를")); assertEquals("을", a.josa("벽", "을", "를"))
+    }
+
     // ------------------------------------------------------------------ formatting
 
     @Test

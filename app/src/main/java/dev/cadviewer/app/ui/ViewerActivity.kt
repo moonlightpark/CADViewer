@@ -51,6 +51,10 @@ class ViewerActivity : Activity(), CadView.Listener {
     private lateinit var loading: LinearLayout
     private lateinit var lwButton: View
     private lateinit var hlButton: View
+    private lateinit var gridButton: View
+    private lateinit var adviceButton: View
+    private lateinit var adviceCard: LinearLayout
+    private lateinit var adviceText: TextView
     private lateinit var topBar: View
     private lateinit var subBar: View
     private lateinit var bottomBar: View
@@ -91,19 +95,21 @@ class ViewerActivity : Activity(), CadView.Listener {
 
         val overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val sub = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xE6121416.toInt()); pad(2, 0, 4, 0) }
-        sub.addView(icon("extents", 0xFFB8BCC0.toInt(), 46, 9) { setFullscreen(true) })
-        lwButton = icon("lineweight", 0xFFB8BCC0.toInt(), 46, 9) {
+        sub.addView(icon("extents", 0xFFB8BCC0.toInt(), 41, 7) { setFullscreen(true) })
+        lwButton = icon("lineweight", 0xFFB8BCC0.toInt(), 41, 7) {
             Store.lineweights = !Store.lineweights
             cad.applySettings(); updateLw()
-            toast(if (Store.lineweights) "선 굵기 표시" else "선 굵기 숨김")
+            toast(if (Store.lineweights) "선을 굵게 표시합니다" else "선을 가늘게 표시합니다")
         }
         sub.addView(lwButton)
-        sub.addView(icon("contrast", 0xFFB8BCC0.toInt(), 46, 9) { cycleBackground() })
-        sub.addView(icon("rotate", 0xFFB8BCC0.toInt(), 46, 9) { toggleOrientation() })
-        hlButton = icon("marker", Store.highlightColor, 46, 9) { toggleHighlight() }
+        sub.addView(icon("contrast", 0xFFB8BCC0.toInt(), 41, 7) { cycleBackground() })
+        sub.addView(icon("rotate", 0xFFB8BCC0.toInt(), 41, 7) { toggleOrientation() })
+        hlButton = icon("marker", Store.highlightColor, 41, 7) { toggleHighlight() }
         sub.addView(hlButton)
+        gridButton = icon("gridlines", 0xFF35D0FF.toInt(), 41, 7) { toggleGrid() }
+        sub.addView(gridButton)
         sub.addView(View(this), lp(0, 1, 1f))
-        sub.addView(icon("pages", 0xFF4FA3E8.toInt(), 46, 8) { switchDrawing() })
+        sub.addView(icon("pages", 0xFF4FA3E8.toInt(), 41, 6) { switchDrawing() })
         overlay.addView(sub, lp(MATCH, dp(48)))
 
         strip = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0xF01E2A38.toInt()); pad(12, 0, 4, 0); visibility = View.GONE }
@@ -123,6 +129,28 @@ class ViewerActivity : Activity(), CadView.Listener {
             addView(icon("rotate", Color.WHITE, 46, 10) { toggleOrientation() })
         }
         frame.addView(fullExit, FrameLayout.LayoutParams(WRAP, dp(46), Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(34), 0, 0) })
+
+        // floating buttons on the right edge: zoom in/out, reading guide, materials
+        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun sideButton(name: String, color: Int, action: () -> Unit) = icon(name, color, 44, 10, action).apply {
+            background = rounded(0xCC202428.toInt(), dp(22f))
+            side.addView(this, lp(dp(44), dp(44)).apply { bottomMargin = dp(8) })
+        }
+        sideButton("zoomIn", Color.WHITE) { cad.zoomBy(1.6) }
+        sideButton("zoomOut", Color.WHITE) { cad.zoomBy(1 / 1.6) }
+        adviceButton = sideButton("advice", 0xFF9AA0A6.toInt()) { setAdvice(!Store.adviceOn) }
+        sideButton("materials", 0xFF4FC3F7.toInt()) { showMaterials() }
+        frame.addView(side, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(8) })
+
+        // reading-guide card along the bottom of the canvas
+        adviceText = label("", 14f, Color.WHITE).apply { setLineSpacing(dp(3f), 1f) }
+        adviceCard = LinearLayout(this).apply {
+            background = rounded(0xF01E2A38.toInt(), dp(10f), 0xFFE0B83C.toInt(), dp(1)); pad(12, 10, 6, 10); visibility = View.GONE; isClickable = true
+            addView(icon("advice", 0xFFFFD21F.toInt(), 30, 3))
+            addView(ScrollView(context).apply { addView(adviceText) }, lp(0, WRAP, 1f).apply { marginStart = dp(8) })
+            addView(icon("close", 0xFFB8BCC0.toInt(), 36, 9) { adviceCard.visibility = View.GONE })
+        }
+        frame.addView(adviceCard, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(60), dp(8)) })
 
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; isClickable = true }
         frame.addView(panel, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
@@ -235,7 +263,18 @@ class ViewerActivity : Activity(), CadView.Listener {
         return if (available > 0) minOf(dp(preferredDp), available) else dp(preferredDp)
     }
 
+    /** Reference lines through X/Y grid labels. */
+    private fun toggleGrid() {
+        Store.gridOn = !Store.gridOn
+        cad.applySettings()
+        val n = cad.space?.gridLines?.size ?: 0
+        toast(if (!Store.gridOn) "기준선 끔" else if (n > 0) "기준선 켬 (${n}개)" else "이 화면에는 X/Y 기준 표기가 없습니다")
+        updateHl()
+        if (openPanel == "settings") showSettings(0)
+    }
+
     private fun updateHl() {
+        (gridButton as android.widget.ImageView).setImageDrawable(Icons.get("gridlines", if (Store.gridOn) 0xFF35D0FF.toInt() else 0xFF70757A.toInt()))
         (hlButton as android.widget.ImageView).setImageDrawable(Icons.get("marker", if (Store.highlightOn) Store.highlightColor else 0xFF70757A.toInt()))
     }
 
@@ -301,10 +340,18 @@ class ViewerActivity : Activity(), CadView.Listener {
                     val out = File(cacheDir, "$key${file.lastModified()}_${file.length()}.dxf")
                     pruneConversions(out, key)
                     if (!out.exists() || out.length() == 0L) {
+                        // the converted drawing is roughly eight times the size of the DWG
+                        val need = file.length() * 9
+                        if (cacheDir.usableSpace < need)
+                            throw IllegalStateException("저장 공간이 부족합니다. 이 도면을 열려면 약 ${need / 1048576 + 1}MB의 여유 공간이 필요합니다.")
                         val rc = DwgNative.dwgToDxf(file.absolutePath, out.absolutePath)
-                        if (rc != 0 || !out.exists()) {
+                        if (rc != 0) {
                             out.delete()
                             throw IllegalStateException("DWG 파일을 읽지 못했습니다 (코드 $rc)")
+                        }
+                        if (!out.exists() || out.length() == 0L) {
+                            out.delete()
+                            throw IllegalStateException("변환한 도면을 저장하지 못했습니다. 저장 공간을 확인해 주세요.")
                         }
                     }
                     src = out
@@ -321,8 +368,11 @@ class ViewerActivity : Activity(), CadView.Listener {
                     Store.addRecent(file.absolutePath)
                     if (d.model.isEmpty && d.spaces.all { it.isEmpty }) toast("표시할 객체가 없습니다")
                     else if (Store.highlightOn && d.hlLayers + d.hlBlocks + d.hlTexts > 0)
-                        toast("형광 강조: 레이어 ${d.hlLayers}개, 블록 ${d.hlBlocks}종, 문자 ${d.hlTexts}개")
+                        toast("형광 강조: 레이어 ${d.hlLayers}개, 블록 ${d.hlBlocks}종, 문자 ${d.hlTexts}개" +
+                            (if (Store.gridOn && d.model.gridLines.isNotEmpty()) "\n기준선: ${d.model.gridLines.size}개" else ""))
+                    else if (Store.gridOn && d.model.gridLines.isNotEmpty()) toast("기준선: ${d.model.gridLines.size}개")
                     updateHl()
+                    if (Store.adviceOn) setAdvice(true)
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -355,12 +405,161 @@ class ViewerActivity : Activity(), CadView.Listener {
 
     // ------------------------------------------------------------------ CadView.Listener
 
-    override fun onToolChanged() = updateStrip()
+    override fun onToolChanged() {
+        // the guide card would sit on top of the area being measured or drawn on
+        if (cad.tool != null) adviceCard.visibility = View.GONE
+        updateStrip()
+    }
     override fun onSelection(anno: Anno?) = updateStrip()
     override fun onMessage(msg: String) = toast(msg)
     override fun onAnnosChanged() = Anno.save(Store.annoFile(this, file.absolutePath), cad.annos)
     override fun onLayersChanged() {
         if (openPanel == "layerList") showLayerList()
+    }
+
+    override fun onNavChanged() = updateStrip()
+
+    // ------------------------------------------------------------------ reading guide
+
+    /** Turns the beginner's reading guide on or off. On, it shows an overview and explains whatever is tapped. */
+    private fun setAdvice(on: Boolean) {
+        Store.adviceOn = on
+        cad.adviceMode = on
+        (adviceButton as android.widget.ImageView).setImageDrawable(Icons.get("advice", if (on) 0xFFFFD21F.toInt() else 0xFF9AA0A6.toInt()))
+        val d = drawing
+        val sp = cad.space
+        if (on && d != null && sp != null) showAdvice(dev.cadviewer.app.cad.Advisor.summary(d, sp))
+        else adviceCard.visibility = View.GONE
+    }
+
+    private fun showAdvice(text: String) {
+        adviceText.text = text
+        adviceCard.visibility = View.VISIBLE
+        // the card may not cover more than about a third of the canvas
+        (adviceText.parent as View).layoutParams = (adviceText.parent as View).layoutParams.apply {
+            height = WRAP
+        }
+        adviceText.maxLines = 40
+        adviceCard.post {
+            val limit = canvasFrame.height / 3
+            val sv = adviceText.parent as View
+            if (sv.height > limit) sv.layoutParams = sv.layoutParams.apply { height = limit }
+        }
+    }
+
+    override fun onAdviceTap(text: String?, block: dev.cadviewer.app.cad.BlockStat?, layer: Int) {
+        val d = drawing ?: return
+        val adv = dev.cadviewer.app.cad.Advisor
+        val parts = ArrayList<String>()
+        if (text != null) parts.add(adv.text(text) ?: "문자 '$text'입니다. 이 문자에 대한 설명은 준비되어 있지 않습니다.")
+        if (block != null && text == null) parts.add(adv.block(block.name, block.count))
+        if (layer >= 0) {
+            val l = d.layers[layer]
+            parts.add(adv.layer(l.name) + if (l.highlight) " 트레이 설치 관련 내용이라 형광색으로 강조됩니다." else "")
+        }
+        showAdvice(if (parts.isEmpty()) "여기에는 설명할 객체가 없습니다. 선이나 글자를 탭해 보세요." else parts.joinToString("\n"))
+    }
+
+    // ------------------------------------------------------------------ materials
+
+    /** Asks which material a path is for and its stock length, then starts tracing the path. */
+    private fun askMaterial() {
+        val name = EditText(this).apply { setText(Store.matName); setSingleLine(); hint = "자재 이름 (예: 트레이 W600, 찬넬 41x41)" }
+        val stock = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(Store.matStock.toString().removeSuffix(".0")); hint = "정척 길이"
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; pad(22, 0, 22, 0)
+            addView(label("자재 이름", 13f, 0xFF555555.toInt())); addView(name)
+            addView(label("정척(한 본의 길이)", 13f, 0xFF555555.toInt()).apply { pad(0, 8, 0, 0) }); addView(stock)
+        }
+        AlertDialog.Builder(this).setTitle("자재 경로").setMessage("자재가 놓일 경로를 도면 위에 따라 그리면, 정척 몇 본이 필요하고 어떻게 잘라야 하는지 계산합니다.")
+            .setView(box).setNegativeButton("취소", null)
+            .setPositiveButton("경로 그리기") { _, _ ->
+                val n = name.text.toString().trim().replace("|", "/").ifEmpty { "자재" }
+                val st = stock.text.toString().toFloatOrNull()
+                if (st == null || st <= 0f) {
+                    toast("정척 길이를 숫자로 입력하세요"); return@setPositiveButton
+                }
+                Store.matName = n; Store.matStock = st
+                cad.materialSpec = n + "|" + stock.text.toString().trim()
+                cad.startTool("matpath")
+            }.show()
+    }
+
+    /** Material list: cutting plan for the traced material paths, plus counts of support symbols. */
+    private fun showMaterials() {
+        val sp = cad.space ?: return
+        val sb = StringBuilder()
+        val k = Store.measureScale.toDouble()
+        fun len(v: Double) = dev.cadviewer.app.cad.Units.num(v, -1).let { s ->
+            // thousands separators make cut lengths easier to read off
+            val whole = s.substringBefore('.')
+            val frac = s.substringAfter('.', "")
+            String.format(Locale.US, "%,d", whole.toLongOrNull() ?: 0L) + (if (frac.isEmpty()) "" else ".$frac")
+        }
+        val paths = cad.annos.filter { it.space == sp.name && it.type == "matpath" }
+        val groups = paths.groupBy { it.text }
+        if (groups.isEmpty()) {
+            sb.append("아직 자재 경로가 없습니다.\n\n아래 '자재 경로 추가'를 눌러 자재 이름과 정척 길이를 정하고, 자재가 놓일 경로를 도면 위에 따라 그리세요. " +
+                "꺾이는 곳마다 점을 찍으면 곧은 구간마다 정척 몇 본과 재단 길이를 계산합니다.\n")
+        }
+        for ((spec, list) in groups) {
+            val name = spec.substringBefore('|')
+            val stock = spec.substringAfter('|', "").toDoubleOrNull() ?: continue
+            // every straight leg between two tapped points is one run, in displayed (scaled) length
+            val runs = ArrayList<Double>()
+            for (a in list) {
+                var i = 2
+                while (i + 1 < a.pts.size) {
+                    runs.add(Math.hypot(a.pts[i] - a.pts[i - 2], a.pts[i + 1] - a.pts[i - 1]) * k); i += 2
+                }
+            }
+            val r = dev.cadviewer.app.cad.CutPlan.plan(runs, stock)
+            sb.append("■ ").append(name).append("  (정척 ").append(len(stock)).append(")\n")
+            sb.append("  곧은 구간 ").append(runs.size).append("개, 합계 ").append(len(r.total)).append("\n")
+            sb.append("  필요 수량: 정척 ").append(r.bars).append("본\n")
+            if (r.fullBars > 0) sb.append("  · 자르지 않고 쓰는 것: ").append(r.fullBars).append("본\n")
+            if (r.cutBars.isNotEmpty()) {
+                sb.append("  · 잘라 쓰는 것: ").append(r.cutBars.size).append("본\n")
+                r.cutBars.forEachIndexed { i, b ->
+                    sb.append("     ").append(i + 1).append("번: ").append(b.pieces.joinToString(" + ") { len(it) })
+                        .append("  (남는 길이 ").append(len(b.rest)).append(")\n")
+                }
+                sb.append("  남는 길이 합계 ").append(len(r.waste)).append("\n")
+            }
+            sb.append("\n")
+        }
+        val symbols = sp.blockStats.values.filter { it.highlighted }.sortedByDescending { it.count }
+        if (symbols.isNotEmpty()) {
+            sb.append("■ 지지물 기호 수량 (도면에서 센 값)\n")
+            for (b in symbols) sb.append("  · ").append(b.name).append("  ").append(String.format(Locale.US, "%,d", b.count)).append("개\n")
+            sb.append("\n")
+        }
+        sb.append("재단 계획은 그린 경로의 길이만으로 계산합니다. 톱날 두께, 이음 부속, 여유분은 포함하지 않았으니 발주 전에 확인하세요.")
+        val text = sb.toString()
+        val view = TextView(this).apply { this.text = text; textSize = 14.5f; setTextColor(TEXT_DARK); setTextIsSelectable(true); pad(22, 8, 22, 0) }
+        AlertDialog.Builder(this).setTitle("자재 목록").setView(ScrollView(this).apply { addView(view) })
+            .setPositiveButton("자재 경로 추가") { _, _ -> askMaterial() }
+            .setNeutralButton("복사") { _, _ ->
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("CAD", text))
+                toast("클립보드에 복사했습니다")
+            }
+            .setNegativeButton("닫기", null).show()
+    }
+
+    override fun onAskMark(callback: (Int, String) -> Unit) {
+        var status = 0
+        var answered = false
+        val memo = EditText(this).apply { hint = "메모 (선택)"; setSingleLine() }
+        AlertDialog.Builder(this).setTitle("작업 표시")
+            .setSingleChoiceItems(CadView.MARK_NAMES, 0) { _, which -> status = which }
+            .setView(FrameLayout(this).apply { pad(20, 0, 20, 0); addView(memo) })
+            .setPositiveButton("확인") { _, _ -> answered = true; callback(status, memo.text.toString().trim().replace("|", "/")) }
+            .setNegativeButton("취소", null)
+            .setOnDismissListener { if (!answered) callback(-1, "") }
+            .show()
     }
 
     override fun onAskText(title: String, callback: (String) -> Unit) {
@@ -393,6 +592,13 @@ class ViewerActivity : Activity(), CadView.Listener {
                 if (tool != "pickHide" && tool != "pickKeep") stripButton("실행취소") { cad.undoPoint() }
                 if (cad.needsFinish) stripButton("완료", 0xFF6FD08C.toInt()) { cad.finishTool() }
                 stripButton("닫기") { cad.cancelTool() }
+                strip.visibility = View.VISIBLE
+            }
+            cad.navPts != null -> {
+                stripText.text = cad.navTitle + "   " + (cad.navIndex + 1) + "/" + (cad.navPts!!.size / 2)
+                stripButton("이전") { cad.navStep(-1) }
+                stripButton("다음", 0xFF6FD08C.toInt()) { cad.navStep(1) }
+                stripButton("닫기") { cad.stopNav() }
                 strip.visibility = View.VISIBLE
             }
             cad.selected != null -> {
@@ -454,16 +660,23 @@ class ViewerActivity : Activity(), CadView.Listener {
                 tool("line", "선", "line"), tool("cloud", "클라우드", "cloud"), tool("leader", "지시선", "leader"),
                 tool("rect", "사각형", "rect"), tool("ellipse", "타원", "ellipse"), tool("sketch", "스케치", "sketch"),
                 tool("text", "텍스트", "text"), tool("seq", "시퀀스", "seq"),
+                tool("donepath", "완료 구간", "donepath"), tool("mark", "작업 표시", "mark"),
             ))
             "measure" -> grid("측정 도구", listOf(
                 tool("dist", "거리", "dist"), tool("chain", "연속", "chain"), tool("area", "영역", "area"),
                 tool("angle", "각도", "angle"), tool("arclen", "호 길이", "arclen"), tool("radius", "반지름", "radius"),
                 tool("coord", "좌표", "coord"), Triple("scale", "스케일") { closePanel(); askScale() },
+                tool("gridpos", "기준 위치", "gridpos"), Triple("pitch", "등간격") { closePanel(); askPitch() },
             ))
             "layer" -> grid("레이어 관리", listOf(
                 Triple("layers", "레이어") { showLayerList() },
                 tool("hideSel", "선택 항목 숨기기", "pickHide"),
                 tool("keepSel", "선택 항목 유지", "pickKeep"),
+                Triple("marker", if (cad.focusHighlight) "전체 보기" else "강조만 보기") {
+                    cad.focusHighlight = !cad.focusHighlight
+                    closePanel()
+                    toast(if (!cad.focusHighlight) "전체를 원래대로 표시합니다" else if (Store.highlightOn) "강조된 내용만 또렷하게 표시합니다" else "형광 강조가 꺼져 있습니다. 형광펜 버튼으로 켜 주세요")
+                },
                 Triple("eye", "모두 표시") { setAllLayers(true) },
                 Triple("eyeOff", "모두 숨기기") { setAllLayers(false) },
                 Triple("reset", "초기화") {
@@ -475,6 +688,9 @@ class ViewerActivity : Activity(), CadView.Listener {
             "tools" -> grid("도구 상자", listOf(
                 Triple("reset", "재생성") { closePanel(); cad.applySettings(); cad.zoomExtents() },
                 Triple("extractText", "텍스트 추출") { closePanel(); extractText() },
+                Triple("count", "수량 집계") { closePanel(); showCounts() },
+                Triple("traylist", "트레이 목록") { closePanel(); showTrayList() },
+                Triple("status", "작업 현황") { closePanel(); showWorkStatus() },
             ))
             "settings" -> showSettings(0)
         }
@@ -636,6 +852,8 @@ class ViewerActivity : Activity(), CadView.Listener {
                 pad(12, 7, 12, 7); background = rounded(0xFF3A3B3D.toInt(), dp(3f)); setOnClickListener { editHighlightWords() }
             }, lp(WRAP, WRAP).apply { marginStart = dp(8) })
             box.addView(neon)
+            section("기준선 (X/Y 표기)")
+            box.addView(radios(listOf("켜기", "끄기"), if (Store.gridOn) 0 else 1) { if ((it == 0) != Store.gridOn) toggleGrid() }.apply { pad(10, 6, 0, 0) })
             section("글꼴")
             box.addView(radios(listOf("Noto Sans KR", "기기 글꼴"), Store.fontMode) { Store.fontMode = it }.apply { pad(10, 6, 0, 0) })
         } else {
@@ -680,6 +898,119 @@ class ViewerActivity : Activity(), CadView.Listener {
                     Store.measureScale = v; cad.invalidate(); toast("스케일 1:${input.text}")
                 } else toast("올바른 숫자를 입력하세요")
             }.show()
+    }
+
+    /** Equal-spacing tool: asks for the spacing first, then the path is tapped out. */
+    private fun askPitch() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(Store.pitch.toString().removeSuffix(".0")); selectAll()
+        }
+        AlertDialog.Builder(this).setTitle("등간격 표시").setMessage("행거나 서포트 간격을 입력하세요. 경로를 따라 이 간격마다 위치를 표시하고 개수를 알려 줍니다.")
+            .setView(FrameLayout(this).apply { pad(24, 0, 24, 0); addView(input) }).setNegativeButton("취소", null)
+            .setPositiveButton("확인") { _, _ ->
+                val v = input.text.toString().toFloatOrNull()
+                if (v != null && v > 0f) {
+                    Store.pitch = v
+                    cad.pitchSpacing = v.toDouble() / Store.measureScale
+                    cad.startTool("pitch")
+                } else toast("올바른 숫자를 입력하세요")
+            }.show()
+    }
+
+    /** A filterable list where each row runs an action; used by the count, tray and status screens. */
+    private fun listDialog(title: String, summary: String, rows: List<Pair<String, () -> Unit>>, copyText: String?) {
+        val list = ListView(this)
+        val input = EditText(this).apply { hint = "목록에서 찾기"; setSingleLine() }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; pad(18, 4, 18, 0) }
+        if (summary.isNotEmpty()) box.addView(label(summary, 13.5f, 0xFF555555.toInt()).apply { pad(4, 0, 4, 6) })
+        if (rows.size > 10) box.addView(input)
+        box.addView(list, lp(MATCH, dp(360)))
+        val b = AlertDialog.Builder(this).setTitle(title).setView(box).setNegativeButton("닫기", null)
+        if (copyText != null) b.setNeutralButton("모두 복사") { _, _ ->
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("CAD", copyText))
+            toast("클립보드에 복사했습니다")
+        }
+        val dialog = b.create()
+        var shown = rows
+        fun refresh() {
+            val q = input.text.toString().trim()
+            shown = if (q.isEmpty()) rows else rows.filter { it.first.contains(q, true) }
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, shown.map { it.first })
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) = refresh()
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        list.setOnItemClickListener { _, _, pos, _ -> dialog.dismiss(); shown[pos].second() }
+        refresh()
+        dialog.show()
+    }
+
+    /** Symbol counts: how many hangers, anchors, brackets and so on the current view contains. */
+    private fun showCounts() {
+        val sp = cad.space ?: return
+        val blocks = sp.blockStats.values.sortedWith(compareBy({ !it.highlighted }, { -it.count }, { it.name }))
+        // highlighted texts that are not tray run labels (those have their own list): notes like "앙카작업"
+        val texts = sp.texts.filter { it.hl }.groupBy { it.text.trim() }
+            .filter { dev.cadviewer.app.cad.TrayLabels.parse(it.key) == null }.entries.sortedByDescending { it.value.size }
+        if (blocks.isEmpty() && texts.isEmpty()) {
+            toast("집계할 기호나 강조 문자가 없습니다"); return
+        }
+        val rows = ArrayList<Pair<String, () -> Unit>>()
+        val copy = StringBuilder()
+        for (b in blocks) {
+            val line = (if (b.highlighted) "[강조] " else "") + b.name + "   " + b.count + "개"
+            copy.append(b.name).append('\t').append(b.count).append('\n')
+            rows.add(line to { cad.startNav(b.name, b.positions.toFloatArray(), 0.0) })
+        }
+        for ((t, items) in texts) {
+            copy.append(t).append('\t').append(items.size).append('\n')
+            rows.add(("[문자] " + t + "   " + items.size + "곳") to {
+                cad.startNav(t, FloatArray(items.size * 2) { i -> if (i % 2 == 0) items[i / 2].x else items[i / 2].y }, items[0].h * 40.0)
+            })
+        }
+        val hl = blocks.count { it.highlighted }
+        listDialog("수량 집계", "기호 ${blocks.size}종 (강조 ${hl}종), 강조 문자 ${texts.size}종. 항목을 누르면 도면에서 하나씩 찾아갑니다.", rows, copy.toString())
+    }
+
+    /** Tray and duct runs read from labels such as "LV-4 TRAY 1000W FL.4500". */
+    private fun showTrayList() {
+        val sp = cad.space ?: return
+        val trays = dev.cadviewer.app.cad.TrayLabels.find(sp.texts)
+        if (trays.isEmpty()) {
+            toast("'이름 폭W FL.높이' 형식의 트레이 표기를 찾지 못했습니다"); return
+        }
+        val rows = trays.map { t ->
+            (t.name + "   폭 " + t.width + "   FL " + String.format(Locale.US, "%,d", t.level) + (if (t.note.isEmpty()) "" else " " + t.note) + "   " + t.items.size + "곳") to {
+                cad.startNav(t.title, FloatArray(t.items.size * 2) { i -> if (i % 2 == 0) t.items[i / 2].x else t.items[i / 2].y }, t.items[0].h * 40.0)
+            }
+        }
+        val copy = trays.joinToString("\n") { it.name + "\t" + it.width + "\t" + it.level + "\t" + it.note + "\t" + it.items.size }
+        val levels = trays.map { it.level }.distinct().sorted()
+        listDialog("트레이 목록", "${trays.size}종, 설치 높이 FL ${levels.first()}~${levels.last()}. 폭이나 높이 숫자로 찾을 수 있고, 항목을 누르면 표기 위치로 이동합니다.", rows, copy)
+    }
+
+    /** Summary of work marks and finished runs on the current view. */
+    private fun showWorkStatus() {
+        val sp = cad.space ?: return
+        val marks = cad.annos.filter { it.space == sp.name && it.type == "mark" }
+        val paths = cad.annos.filter { it.space == sp.name && it.type == "donepath" }
+        if (marks.isEmpty() && paths.isEmpty()) {
+            toast("작업 표시가 없습니다. 그리기의 '작업 표시'와 '완료 구간'으로 남길 수 있습니다"); return
+        }
+        fun status(a: Anno) = a.text.substringBefore('|').toIntOrNull()?.coerceIn(0, 2) ?: 0
+        val total = paths.sumOf { dev.cadviewer.app.cad.Pitch.length(it.pts) }
+        val summary = CadView.MARK_NAMES.mapIndexed { i, n -> n + " " + marks.count { status(it) == i } + "곳" }.joinToString(", ") +
+            (if (paths.isEmpty()) "" else "\n완료 구간 ${paths.size}개, 합계 " + Fmt.length(total))
+        val rows = ArrayList<Pair<String, () -> Unit>>()
+        for (a in marks.sortedBy { status(it) }) {
+            val memo = a.text.substringAfter('|', "")
+            rows.add(("[" + CadView.MARK_NAMES[status(a)] + "] " + memo.ifEmpty { "(메모 없음)" }) to { cad.zoomToPoint(a.pts[0], a.pts[1]); cad.select(a) })
+        }
+        for (a in paths) rows.add(("[완료 구간] " + Fmt.length(dev.cadviewer.app.cad.Pitch.length(a.pts))) to { cad.zoomToPoint(a.pts[0], a.pts[1]); cad.select(a) })
+        listDialog("작업 현황", summary, rows, summary + "\n" + rows.joinToString("\n") { it.first })
     }
 
     private fun searchText() {
@@ -785,6 +1116,7 @@ class ViewerActivity : Activity(), CadView.Listener {
             fullscreen -> setFullscreen(false)
             openPanel != null -> closePanel()
             cad.tool != null -> cad.cancelTool()
+            cad.navPts != null -> cad.stopNav()
             cad.selected != null -> cad.select(null)
             else -> super.onBackPressed()
         }

@@ -73,6 +73,18 @@ object Icons {
         "collapse" to "M9 4v5H4|M15 4v5h5|M20 15h-5v5|M9 20v-5H4|M9 9L4 4|M15 9l5-5|M15 15l5 5|M9 15l-5 5",
         "rotate" to "M5 10a7.5 7.5 0 0 1 13-3.5|M18.5 3v3.8h-3.8|M19 14a7.5 7.5 0 0 1-13 3.5|M5.5 21v-3.8h3.8|M9.5 9.5h5v5h-5z",
         "marker" to "M14 4l6 6-9 9H7l-2 2H3l3-3v-4z|M11 7l6 6|F:M13 20h8v2h-8z",
+        "gridlines" to "M8 3v18|M16 3v18|M3 8h18|M3 16h18",
+        "donepath" to "M3 17l5-8 5 4 4-7|M14 18l2.5 2.5L21 16",
+        "mark" to "$CIRCLE|M8 12l3 3 5-6",
+        "gridpos" to "M6 3v18|M3 17h18|M6 9h8|M14 9v8|M14 9h.01",
+        "pitch" to "M3 12h18|M3 8v8|M9 9.5v5|M15 9.5v5|M21 8v8",
+        "count" to "M4 6h.01|M8 6h12|M4 12h.01|M8 12h12|M4 18h.01|M8 18h12",
+        "traylist" to "M3 8h18|M3 16h18|M7 8v8|M12 8v8|M17 8v8",
+        "status" to "M5 4h14v16H5z|M8 9l2 2 3-3|M8 15h8",
+        "zoomIn" to "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z|M15.5 15.5L20 20|M7.5 10.5h6|M10.5 7.5v6",
+        "zoomOut" to "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z|M15.5 15.5L20 20|M7.5 10.5h6",
+        "advice" to "M9 18h6|M10 21h4|M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z",
+        "materials" to "M3 8l9-5 9 5v8l-9 5-9-5z|M3 8l9 5 9-5|M12 13v8",
         "storage" to "M4 5h16v6H4z|M4 13h16v6H4z|M7 8h.01|M7 16h.01",
     )
 

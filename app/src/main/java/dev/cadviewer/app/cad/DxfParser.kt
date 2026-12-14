@@ -36,6 +36,9 @@ class DxfParser private constructor() {
     }
 
     private class Block(val name: String, val bx: Double, val by: Double, val hl: Boolean) {
+        /** name without the source-file prefix that bound external references carry; null for anonymous blocks */
+        val display: String? = if (name.startsWith("*")) null else name.substringAfterLast("\$0\$").substringAfterLast('|').trim()
+
         val ents = ArrayList<Ent>()
     }
 
@@ -63,6 +66,13 @@ class DxfParser private constructor() {
     private var cancel: () -> Boolean = { false }
     private var pairs = 0
     private var keywords: List<String> = emptyList()
+
+    /**
+     * Layer and block names from bound external references look like "source file$0$name" (or "file|name"
+     * while still attached). Only the name itself is matched: otherwise every layer that came from a file
+     * called "… cable tray plan" would count as tray content, including its backgrounds and title texts.
+     */
+    private fun matchesName(name: String) = matches(name.substringAfterLast("\$0\$").substringAfterLast('|'))
 
     /** True when [s] contains one of the highlight keywords, ignoring case. */
     private fun matches(s: String): Boolean {
@@ -204,7 +214,7 @@ class DxfParser private constructor() {
     }
 
     private fun defineLayer(name: String, color: Int, lw: Int, visible: Boolean) {
-        val layer = Layer(name, color, lw, visible, matches(name))
+        val layer = Layer(name, color, lw, visible, matchesName(name))
         val idx = layerIndex[name]
         if (idx != null) drawing.layers[idx] = layer
         else {
@@ -216,7 +226,7 @@ class DxfParser private constructor() {
     private fun layerIdx(name: String?): Int {
         val n = name ?: "0"
         layerIndex[n]?.let { return it }
-        drawing.layers.add(Layer(n, COLOR_FG, -3, true, matches(n)))
+        drawing.layers.add(Layer(n, COLOR_FG, -3, true, matchesName(n)))
         layerIndex[n] = drawing.layers.size - 1
         return drawing.layers.size - 1
     }
@@ -231,7 +241,7 @@ class DxfParser private constructor() {
                 "BLOCK" -> {
                     readGroups()
                     val name = gs(2) ?: ""
-                    cur = Block(name, gd(10), gd(20), !name.startsWith("*") && matches(name))
+                    cur = Block(name, gd(10), gd(20), !name.startsWith("*") && matchesName(name))
                     if (cur.hl) drawing.hlBlocks++
                     blocks[name.uppercase()] = cur
                 }
@@ -597,7 +607,9 @@ class DxfParser private constructor() {
         drawing.spaces.add(model)
         if (modelCount == 0) blocks["*MODEL_SPACE"]?.ents?.let { for (e in it) emit(e, identity, model, -1, UNSET, 0, 0) }
         model.finish()
+        model.gridLines = GridLines.find(model)
         drawing.hlLayers = drawing.layers.count { it.highlight }
+        for (b in blocks.values) if (b.hl) drawing.hlBlockNames.add(b.name + " (" + b.ents.size + ")")
 
         // paper spaces: block name -> entities
         val papers = LinkedHashMap<String, ArrayList<Ent>>()
@@ -620,6 +632,7 @@ class DxfParser private constructor() {
             val sp = Space(layoutByBlock[key]?.first ?: "Layout$n")
             for (e in ents) emit(e, identity, sp, -1, UNSET, 0, 0)
             sp.finish()
+            sp.gridLines = GridLines.find(sp)
             drawing.spaces.add(sp)
         }
         return drawing
@@ -758,6 +771,18 @@ class DxfParser private constructor() {
                 val dd = c * d[3]
                 val cols = d[5].toInt()
                 val rows = d[6].toInt()
+                blk.display?.let { name ->
+                    val st = sp.blockStats.getOrPut(name) { BlockStat(name, blk.hl) }
+                    st.count += cols.coerceIn(1, 2000) * rows.coerceIn(1, 2000)
+                    if (st.positions.size < 4000) {
+                        val wx = xf.x(d[0], d[1])
+                        val wy = xf.y(d[0], d[1])
+                        if (wx.isFinite() && wy.isFinite()) {
+                            sp.origin(wx, wy)
+                            st.positions.add(sp.rx(wx)); st.positions.add(sp.ry(wy))
+                        }
+                    }
+                }
                 if (blk.ents.isNotEmpty()) {
                     for (row in 0 until min(rows, 2000)) for (col in 0 until min(cols, 2000)) {
                         val ox = col * d[7]

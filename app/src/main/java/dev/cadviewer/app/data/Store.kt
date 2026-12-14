@@ -96,7 +96,7 @@ object Store {
     fun resetSettings() {
         val e = sp.edit()
         for (k in listOf("annoColor", "bgWhite", "fontMode", "mono", "lineweights", "drawUnit", "lenUnit", "lenPrec",
-            "areaUnit", "areaPrec", "coordUnit", "coordPrec", "measureScale", "highlightOn", "highlightColor", "highlightWords")) e.remove(k)
+            "areaUnit", "areaPrec", "coordUnit", "coordPrec", "measureScale", "highlightOn", "highlightColor", "highlightWords", "gridOn")) e.remove(k)
         e.apply()
     }
 
@@ -185,6 +185,22 @@ object Store {
         get() = sp.getString("highlightWords", DEFAULT_HIGHLIGHT_WORDS) ?: DEFAULT_HIGHLIGHT_WORDS
         set(v) = sp.edit().putString("highlightWords", v).apply()
     val highlightList: List<String> get() = highlightWords.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** reference lines through X/Y grid labels: on by default */
+    var gridOn: Boolean
+        get() = int("gridOn", 1) == 1; set(v) = put("gridOn", if (v) 1 else 0)
+
+    /** last spacing entered for the equal-spacing tool, in displayed length units */
+    var pitch: Float
+        get() = sp.getFloat("pitch", 1500f); set(v) = sp.edit().putFloat("pitch", v).apply()
+
+    /** last material entered for a material path, and its stock length in displayed length units */
+    var matName: String
+        get() = sp.getString("matName", "트레이 W600") ?: "트레이 W600"; set(v) = sp.edit().putString("matName", v).apply()
+    var matStock: Float
+        get() = sp.getFloat("matStock", 3000f); set(v) = sp.edit().putFloat("matStock", v).apply()
+    var adviceOn: Boolean
+        get() = int("adviceOn", 0) == 1; set(v) = put("adviceOn", if (v) 1 else 0)
 
     /** drawing is 1:N — measured lengths are multiplied by N */
     var measureScale: Float
